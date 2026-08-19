@@ -1,0 +1,11 @@
+name: Gifflin
+roads:
+  - name: Gifflin Road
+    type: OneLaneRoad
+    points:
+      - (50, 300)
+      - (550, 300)
+      - (600, 320)
+    lines:
+      - straight
+      - straight

@@ -1,9 +1,10 @@
 package com.micharski.jerseytraffic.scene;
 
+import com.micharski.jerseytraffic.level.Level;
+import com.micharski.jerseytraffic.level.interpreter.LevelParser;
 import com.micharski.jerseytraffic.scene.car.Car;
-import com.micharski.jerseytraffic.scene.road.OneLaneRoad;
+import com.micharski.jerseytraffic.scene.road.Road;
 
-import javafx.geometry.Point2D;
 import javafx.scene.Group;
 import javafx.stage.Stage;
 import javafx.scene.Scene;
@@ -42,11 +43,17 @@ public final class SceneManager {
     }
 
     public void draw() {
-        OneLaneRoad mainRoad = new OneLaneRoad();
-        mainRoad.draw(new Point2D(50.0, 300.0), new Point2D(550.0, 300.0));
-        Car car = new Car(100.0, 316.5);
-        car.setCarPolygon();
-        car.move();
+        try {
+            Level level = LevelParser.parse("bin/main/com/micharski/jerseytraffic/level/levels/level1.yaml");
+            level.getRoads().forEach(Road::draw);
+
+            Car car = new Car(100.0, 316.5);
+            car.setCarPolygon();
+            car.moveAlongRoad(level.getRoads().get(0));
+        } catch (Exception ex) {
+            System.out.println("Exception thrown on parsing LevelParser");
+            ex.printStackTrace();
+        }
     }
 
     // Singleton stuff
