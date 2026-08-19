@@ -3,7 +3,7 @@ import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
 plugins {
     id 'java'
     id 'application'
-    id 'org.openjfx.javafxplugin' version '0.0.9'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
 group 'com.micharski.jerseytraffic'
@@ -30,6 +30,10 @@ dependencies {
 
 java {
     modularity.inferModulePath.set(true)
+}
+
+application {
+    mainClass = 'com.micharski.jerseytraffic.Driver'
 }
 
 test {
