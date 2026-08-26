@@ -6,6 +6,12 @@ roads:
       - (50, 300)
       - (550, 300)
       - (600, 320)
+      - (680, 325)
+      - (700, 500)
+      - (720, 490)
     lines:
       - straight
       - straight
+      - straight
+      - curve
+      - curve
