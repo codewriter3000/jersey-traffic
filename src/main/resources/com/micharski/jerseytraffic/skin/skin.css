@@ -1,0 +1,221 @@
+/*
+ * Jersey Traffic skin: 1960s drafting-room look for the JavaFX controls.
+ *
+ * COSMETIC ONLY. No colour is written here: every colour is a looked-up name (-jt-*) that
+ * Theme sets on the scene root from skin/palette.properties, so the light and dark themes
+ * share this one file. A unit test fails the build if a colour literal appears below.
+ */
+
+.jt-root {
+    -fx-base: -jt-paper;
+    -fx-background: -jt-paper;
+    -fx-control-inner-background: -jt-paper;
+    -fx-accent: -jt-blue;
+    -fx-focus-color: -jt-blue;
+    -fx-faint-focus-color: transparent;
+    -fx-text-background-color: -jt-ink;
+    -fx-text-base-color: -jt-ink;
+    -fx-text-inner-color: -jt-ink;
+    -fx-mark-color: -jt-ink;
+    -fx-background-color: -jt-paper;
+    -fx-font-size: 12px;
+}
+
+.jt-root .label {
+    -fx-text-fill: -jt-ink;
+}
+
+/* ------------------------------------------------------------------ buttons */
+
+.jt-root .button {
+    -fx-background-color: -jt-paper;
+    -fx-background-insets: 0;
+    -fx-background-radius: 2;
+    -fx-border-color: -jt-ink;
+    -fx-border-width: 1.5;
+    -fx-border-radius: 2;
+    -fx-text-fill: -jt-ink;
+    -fx-font-weight: bold;
+    -fx-min-width: 44px;
+    -fx-min-height: 44px;
+    -fx-padding: 4 10 4 10;
+    -fx-cursor: hand;
+}
+
+.jt-root .button:hover {
+    -fx-background-color: -jt-paper-shade;
+}
+
+.jt-root .button:armed {
+    -fx-background-color: -jt-paper-edge;
+}
+
+.jt-root .button:focused {
+    -fx-border-color: -jt-blue;
+}
+
+.jt-root .button:disabled {
+    -fx-opacity: 1;
+    -fx-border-color: -jt-ink-faint;
+    -fx-text-fill: -jt-ink-faint;
+}
+
+/* Selected speed button / selected tab: inked in. */
+.jt-root .button.jt-on {
+    -fx-background-color: -jt-ink;
+    -fx-text-fill: -jt-paper;
+}
+
+.jt-root .button.jt-primary {
+    -fx-border-width: 2.5;
+}
+
+.jt-root .button.jt-risky {
+    -fx-border-color: -jt-red;
+    -fx-text-fill: -jt-red;
+}
+
+.jt-root .button.jt-ok {
+    -fx-border-color: -jt-green;
+    -fx-text-fill: -jt-green;
+}
+
+.jt-root .button.jt-wide {
+    -fx-alignment: center-left;
+    -fx-text-alignment: left;
+}
+
+/* ------------------------------------------------------------------ text */
+
+.jt-title {
+    -fx-font-size: 17px;
+    -fx-font-weight: bold;
+}
+
+.jt-heading {
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+}
+
+.jt-caption {
+    -fx-font-size: 10px;
+    -fx-text-fill: -jt-ink-soft;
+}
+
+.jt-root .label.jt-caption {
+    -fx-text-fill: -jt-ink-soft;
+}
+
+.jt-value {
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.jt-root .label.jt-red {
+    -fx-text-fill: -jt-red;
+}
+
+.jt-root .label.jt-green {
+    -fx-text-fill: -jt-green;
+}
+
+.jt-root .label.jt-blue {
+    -fx-text-fill: -jt-blue;
+}
+
+.jt-root .label.jt-amber {
+    -fx-text-fill: -jt-amber;
+}
+
+/* ------------------------------------------------------------------ drafting boxes */
+
+/* Title-block style frame. */
+.jt-block {
+    -fx-border-color: -jt-ink;
+    -fx-border-width: 1.5;
+    -fx-background-color: -jt-paper;
+}
+
+/* One cell of a title block or revision table. */
+.jt-cell {
+    -fx-border-color: transparent -jt-ink-soft -jt-ink-soft transparent;
+    -fx-border-width: 0 1 1 0;
+    -fx-padding: 3 6 3 6;
+}
+
+.jt-cell-head {
+    -fx-border-color: transparent -jt-ink-soft -jt-ink transparent;
+    -fx-border-width: 0 1 1.5 0;
+    -fx-padding: 3 6 3 6;
+    -fx-background-color: -jt-paper-shade;
+}
+
+.jt-bar {
+    -fx-background-color: -jt-paper-shade;
+    -fx-border-color: transparent transparent -jt-ink transparent;
+    -fx-border-width: 0 0 1.5 0;
+    -fx-padding: 4;
+}
+
+.jt-footer {
+    -fx-background-color: -jt-paper-shade;
+    -fx-border-color: -jt-ink transparent transparent transparent;
+    -fx-border-width: 1.5 0 0 0;
+    -fx-padding: 6;
+}
+
+.jt-panel {
+    -fx-background-color: -jt-paper;
+    -fx-border-color: -jt-ink;
+    -fx-border-width: 1.5;
+}
+
+.jt-warning {
+    -fx-border-color: -jt-red;
+    -fx-border-width: 1.5;
+    -fx-border-style: segments(6, 4);
+    -fx-padding: 6;
+}
+
+.jt-pad {
+    -fx-padding: 8;
+}
+
+/* ------------------------------------------------------------------ scrolling */
+
+.jt-root .scroll-pane {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+
+.jt-root .scroll-pane > .viewport {
+    -fx-background-color: transparent;
+}
+
+.jt-root .scroll-bar {
+    -fx-background-color: transparent;
+}
+
+.jt-root .scroll-bar .thumb {
+    -fx-background-color: -jt-ink-faint;
+    -fx-background-insets: 2;
+    -fx-background-radius: 2;
+}
+
+.jt-root .scroll-bar .track {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+
+.jt-root .scroll-bar .increment-button,
+.jt-root .scroll-bar .decrement-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.jt-root .scroll-bar .increment-arrow,
+.jt-root .scroll-bar .decrement-arrow {
+    -fx-shape: " ";
+    -fx-padding: 0;
+}

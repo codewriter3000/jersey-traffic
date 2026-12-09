@@ -1,0 +1,25 @@
+# Asset manifest. One row per sprite sheet; frames run left to right in a single row.
+#   name          logical name the game asks for (do not rename)
+#   file          PNG in assets/sprites/
+#   frame_width   width of one frame, px
+#   frame_height  height of one frame, px
+#   frames        number of frames in the sheet
+#   fps           flipbook rate; 0 = frame chosen by game state (see ASSETS.md)
+#   tint          ink  = pencil art, lightness auto-inverted for the dark theme
+#                 none = coloured art, drawn as-is in both themes
+#   dark_file     optional hand-drawn dark-theme sheet (same layout); blank = automatic
+#
+# Every file below is a generated PLACEHOLDER. Replace the PNG (keeping the row),
+# or drop in a new PNG and edit the row. No code changes are needed either way.
+name,file,frame_width,frame_height,frames,fps,tint,dark_file
+vehicle_car_a,placeholder_vehicle_car_a.png,32,16,4,10,ink,
+vehicle_car_b,placeholder_vehicle_car_b.png,32,16,4,10,ink,
+vehicle_truck,placeholder_vehicle_truck.png,44,16,4,10,ink,
+signal_head,placeholder_signal_head.png,20,20,3,0,none,
+roundabout_island,placeholder_roundabout_island.png,64,64,1,0,ink,
+work_zone_barrel,placeholder_work_zone_barrel.png,16,16,2,8,none,
+camera_pole,placeholder_camera_pole.png,16,24,1,0,ink,
+north_arrow,placeholder_north_arrow.png,48,48,1,0,ink,
+paper_grain,placeholder_paper_grain.png,256,256,1,0,ink,
+stamp_pass,placeholder_stamp_pass.png,320,160,6,12,none,
+stamp_fail,placeholder_stamp_fail.png,320,160,6,12,none,

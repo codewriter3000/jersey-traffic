@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.micharski</groupId>
+    <artifactId>jersey-traffic</artifactId>
+    <version>0.1.0</version>
+    <packaging>jar</packaging>
+    <name>Jersey Traffic</name>
+    <description>Single-player traffic-engineering puzzle game (MVP, Level 1)</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Desktop builds target Java 25. The android profile lowers this to 17 because the
+             only Gluon GraalVM that Substrate can build Android with is Java 17 (DECISIONS.md, D-03). -->
+        <maven.compiler.release>25</maven.compiler.release>
+        <javafx.version>25.0.1</javafx.version>
+        <junit.version>5.13.4</junit.version>
+        <main.module>com.micharski.jerseytraffic</main.module>
+        <main.class>com.micharski.jerseytraffic.app.JerseyTrafficApp</main.class>
+        <gluonfx.plugin.version>1.0.29</gluonfx.plugin.version>
+        <gluonfx.target>host</gluonfx.target>
+        <app.version>0.1.0</app.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-controls</artifactId>
+            <version>${javafx.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.14.1</version>
+                <configuration>
+                    <release>${maven.compiler.release}</release>
+                    <compilerArgs>
+                        <arg>-Xlint:all,-serial,-missing-explicit-ctor,-exports,-requires-automatic</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.4</version>
+                <configuration>
+                    <!-- Tests run on the classpath: the sim/game/viz packages have no JavaFX
+                         dependency, so no toolkit or display is needed. -->
+                    <useModulePath>false</useModulePath>
+                    <systemPropertyVariables>
+                        <java.awt.headless>true</java.awt.headless>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
+            </plugin>
+            <plugin>
+                <groupId>org.openjfx</groupId>
+                <artifactId>javafx-maven-plugin</artifactId>
+                <version>0.0.8</version>
+                <configuration>
+                    <mainClass>${main.module}/${main.class}</mainClass>
+                    <launcher>jersey-traffic</launcher>
+                    <options>
+                        <option>--enable-native-access=javafx.graphics</option>
+                    </options>
+                    <jlinkImageName>runtime</jlinkImageName>
+                    <stripDebug>true</stripDebug>
+                    <noManPages>true</noManPages>
+                    <noHeaderFiles>true</noHeaderFiles>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>com.gluonhq</groupId>
+                <artifactId>gluonfx-maven-plugin</artifactId>
+                <version>${gluonfx.plugin.version}</version>
+                <configuration>
+                    <target>${gluonfx.target}</target>
+                    <mainClass>${main.class}</mainClass>
+                    <appIdentifier>com.micharski.jerseytraffic</appIdentifier>
+                    <releaseConfiguration>
+                        <versionCode>1</versionCode>
+                        <versionName>${app.version}</versionName>
+                        <appLabel>Jersey Traffic</appLabel>
+                    </releaseConfiguration>
+                    <!-- Written verbatim into a JSON file, hence the doubled backslashes.
+                         png/ttf/css are already in the plugin's default list. -->
+                    <resourcesList>
+                        <list>.*\\.properties$</list>
+                        <list>.*\\.csv$</list>
+                        <list>.*\\.txt$</list>
+                    </resourcesList>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <!-- mvn -Pandroid gluonfx:build gluonfx:package   (needs GRAALVM_HOME, see README).
+             Same sources, compiled at Java 17 against JavaFX 21, which is what Gluon's
+             Android static libraries (openjfx 21-ea) provide at run time. -->
+        <profile>
+            <id>android</id>
+            <properties>
+                <gluonfx.target>android</gluonfx.target>
+                <maven.compiler.release>17</maven.compiler.release>
+                <javafx.version>21.0.9</javafx.version>
+            </properties>
+            <!-- Own output folder: Java 17 class files never mix with the desktop build in target/. -->
+            <build>
+                <directory>${project.basedir}/target-android</directory>
+            </build>
+        </profile>
+
+        <!-- mvn -Pdesktop package   -> target/dist/JerseyTraffic (jlink runtime + jpackage app image) -->
+        <profile>
+            <id>desktop</id>
+            <properties>
+                <jpackage.type>app-image</jpackage.type>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.openjfx</groupId>
+                        <artifactId>javafx-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>jlink-runtime</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>jlink</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- jpackage refuses to overwrite an existing app image, so clear the last one first. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-clean-plugin</artifactId>
+                        <version>3.4.0</version>
+                        <executions>
+                            <execution>
+                                <id>clear-dist</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>clean</goal>
+                                </goals>
+                                <configuration>
+                                    <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                                    <filesets>
+                                        <fileset>
+                                            <directory>${project.build.directory}/dist</directory>
+                                        </fileset>
+                                    </filesets>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.5.1</version>
+                        <executions>
+                            <execution>
+                                <id>jpackage</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>jpackage</executable>
+                                    <arguments>
+                                        <argument>--type</argument>
+                                        <argument>${jpackage.type}</argument>
+                                        <argument>--name</argument>
+                                        <argument>JerseyTraffic</argument>
+                                        <argument>--app-version</argument>
+                                        <argument>${app.version}</argument>
+                                        <argument>--vendor</argument>
+                                        <argument>Micharski</argument>
+                                        <argument>--runtime-image</argument>
+                                        <argument>${project.build.directory}/runtime</argument>
+                                        <argument>--module</argument>
+                                        <argument>${main.module}/${main.class}</argument>
+                                        <argument>--java-options</argument>
+                                        <argument>--enable-native-access=javafx.graphics</argument>
+                                        <argument>--dest</argument>
+                                        <argument>${project.build.directory}/dist</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>

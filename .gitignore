@@ -1,0 +1,23 @@
+# Build output
+target/
+target-android/
+build/
+bin/
+out/
+
+# Tool caches
+.gradle/
+.toolchain/
+
+# IDE
+.idea/
+.theia/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local run artifacts
+screenshots/
+*.log

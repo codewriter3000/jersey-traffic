@@ -1,8 +1,5 @@
-module JerseyTraffic.main {
-    requires javafx.graphics;
-    requires com.google.common;
-    requires org.apache.commons.collections4;
-    requires org.yaml.snakeyaml;
+module com.micharski.jerseytraffic {
+    requires javafx.controls;
 
-    opens com.micharski.jerseytraffic;
+    exports com.micharski.jerseytraffic.app;
 }
