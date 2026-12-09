@@ -77,7 +77,7 @@ class AssetManifestTest {
         Sprite stamp = manifest.sprite(SpriteNames.STAMP_PASS);
         assertEquals(0, stamp.frameAtOnce(0));
         assertEquals(stamp.frames() - 1, stamp.frameAtOnce(60));
-        assertEquals(0, manifest.sprite(SpriteNames.SIGNAL_HEAD).frameAt(5), "state-driven sprites do not animate");
+        assertEquals(0, manifest.sprite(SpriteNames.POLICE).frameAt(5), "state-driven sprites do not animate");
     }
 
     @Test

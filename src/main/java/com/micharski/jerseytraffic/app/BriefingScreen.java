@@ -2,6 +2,8 @@ package com.micharski.jerseytraffic.app;
 
 import com.micharski.jerseytraffic.game.District;
 import com.micharski.jerseytraffic.game.Level;
+import com.micharski.jerseytraffic.game.PlaySpeed;
+import com.micharski.jerseytraffic.game.Renewal;
 import com.micharski.jerseytraffic.sim.SimClock;
 import com.micharski.jerseytraffic.theme.ThemeMode;
 import javafx.geometry.Insets;
@@ -30,7 +32,7 @@ final class BriefingScreen implements Screen {
         VBox titleBlock = new VBox(2,
                 Sheet.label("STATE DEPARTMENT OF TRANSPORTATION   OFFICE OF THE CHIEF HIGHWAY ENGINEER", "jt-caption"),
                 Sheet.label(level.title(), "jt-title"),
-                Sheet.label(level.subtitle() + "   CONTRACT " + level.contract() + "   SHEET 1 OF 1", "jt-caption"));
+                Sheet.label(level.subtitle() + "   " + level.contractLabel() + "   SHEET 1 OF 1", "jt-caption"));
         titleBlock.getStyleClass().addAll("jt-block", "jt-pad");
 
         VBox orders = new VBox(5);
@@ -43,17 +45,27 @@ final class BriefingScreen implements Screen {
 
         SimClock clock = new SimClock(secondsPerClockHour, level.startHour());
         long ticks = clock.ticksForClockHours(level.durationClockHours());
-        String ends = clock.timeLabel(ticks);
-        long minutes = Math.round(ticks / com.micharski.jerseytraffic.game.PlaySpeed.TICKS_PER_SECOND_AT_1X / 60.0);
+        String ends = clock.dayName(ticks) + " " + clock.timeLabel(ticks);
+        double perMinute = PlaySpeed.TICKS_PER_SECOND_AT_1X * 60.0;
+        long minutes = Math.round(ticks / perMinute);
+        long minutesAt2x = Math.round(ticks / perMinute / PlaySpeed.X2.multiplier());
         VBox terms = new VBox(4);
         terms.getStyleClass().addAll("jt-block", "jt-pad");
         terms.getChildren().addAll(
                 Sheet.label("TERMS", "jt-heading"),
-                Sheet.label("PASS MARK: PUBLIC FAVORABILITY " + Math.round(level.passFavorability())
-                        + " OR BETTER WHEN THE CONTRACT CLOSES (" + ends + ")."),
+                Sheet.label("THE CONTRACT CLOSES " + ends + ". IT IS RENEWED ONLY IF, WHEN IT CLOSES:"),
+                Sheet.label("  - PUBLIC FAVORABILITY IS " + Math.round(level.passFavorability()) + " OR BETTER"));
+        if (level.crashSite() >= 0) {
+            terms.getChildren().add(Sheet.label("  - PREDICTED CRASHES AT "
+                    + level.corridor().intersections().get(level.crashSite()).name() + " ARE "
+                    + Renewal.perYear(level.maxCrashesPerYear()) + " OR FEWER"));
+        }
+        terms.getChildren().addAll(
                 Sheet.label("FAVORABILITY NOW: " + Math.round(level.startFavorability()) + ".   BUDGET: "
                         + Hud.money(level.budget()) + "."),
-                Sheet.label("ABOUT " + minutes + " MINUTES AT 1x. PAUSE AND 2x / 4x ARE ON THE TOP BAR."));
+                Sheet.label("ABOUT " + minutes + " MINUTES AT 1x, " + minutesAt2x
+                        + " AT 2x. PAUSE, 2x, 4x AND >>24H (A DAY IN 5 SECONDS) ARE ON THE TOP BAR; THE STRIP UNDER THE READOUTS "
+                        + "SHOWS HOW LONG IS LEFT."));
 
         List<String[]> rows = new ArrayList<>();
         rows.add(new String[] {"DISTRICT", "INCOME", "OWN HOME", "OWN CAR"});
@@ -64,7 +76,22 @@ final class BriefingScreen implements Screen {
                     Math.round(d.demographics().carOwnership() * 100) + "%"});
         }
 
-        VBox sheet = new VBox(8, titleBlock, orders, Sheet.table(rows.toArray(new String[0][])), terms);
+        HBox contracts = new HBox(6);
+        contracts.getStyleClass().addAll("jt-block", "jt-pad");
+        contracts.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        contracts.getChildren().add(Sheet.label("CONTRACTS", "jt-heading"));
+        for (String id : Level.catalog()) {
+            Level other = id.equals(level.id()) ? level : Level.load(id);
+            Button b = new Button("CONTRACT " + other.number());
+            b.setId("contract-" + id);
+            if (id.equals(level.id())) {
+                b.getStyleClass().add("jt-on");
+            }
+            b.setOnAction(e -> app.openContract(id));
+            contracts.getChildren().add(b);
+        }
+
+        VBox sheet = new VBox(8, contracts, titleBlock, orders, Sheet.table(rows.toArray(new String[0][])), terms);
         sheet.setPadding(new Insets(12));
         sheet.setMaxWidth(760);
         ScrollPane scroll = new ScrollPane(new HBox(grow(), sheet, grow()));
@@ -81,7 +108,14 @@ final class BriefingScreen implements Screen {
             app.toggleTheme();
             refresh();
         });
-        HBox footer = new HBox(8, begin, grow(), themeButton);
+        HBox footer = new HBox(8, begin);
+        if (Tour.offeredFor(level)) {
+            Button tour = new Button("TAKE THE TOUR");
+            tour.setId("tour");
+            tour.setOnAction(e -> app.startLevel(true));
+            footer.getChildren().add(tour);
+        }
+        footer.getChildren().addAll(grow(), themeButton);
         footer.getStyleClass().add("jt-footer");
         root.setCenter(scroll);
         root.setBottom(footer);

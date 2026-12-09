@@ -128,6 +128,10 @@ public final class Props {
         throw new IllegalStateException(source + ": key '" + key + "' is not true/false: " + v);
     }
 
+    public boolean bool(String key, boolean fallback) {
+        return has(key) ? bool(key) : fallback;
+    }
+
     /** Comma-separated list, trimmed, empty entries dropped. */
     public List<String> list(String key) {
         List<String> out = new ArrayList<>();

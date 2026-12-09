@@ -32,6 +32,7 @@ public final class FlowSimulation {
         Control control = Control.SIGNAL;
         SignalPlan plan;
         double capacityFactor = 1.0;
+        double skewDeg;
         Link eb;
         Link wb;
         Link nb;
@@ -40,6 +41,7 @@ public final class FlowSimulation {
         Node(IntersectionSpec spec) {
             this.spec = spec;
             this.plan = spec.defaultPlan();
+            this.skewDeg = spec.skewDeg();
         }
 
         Link approach(Direction d) {
@@ -79,6 +81,12 @@ public final class FlowSimulation {
     private final double[] arrivals;
     private final double[] space;
     private long tick;
+
+    /** Intersection a crash scene is scheduled for, or -1; the latest tick it should happen by. */
+    private int sceneNode = -1;
+    private long sceneLatest;
+    /** The scene once its timetable is fixed, shortly before the crash; null before, when {@link #scene()} forecasts it. */
+    private Scene scene;
 
     public FlowSimulation(SimConfig cfg, CorridorSpec spec, double startHour, long seed) {
         this.cfg = cfg;
@@ -132,6 +140,12 @@ public final class FlowSimulation {
         final long t = tick;
         final double hour = clock.hourOfDay(t);
 
+        if (sceneNode >= 0 && scene == null) {
+            Scene forecast = forecastScene();
+            if (forecast.crashTick() - cfg.sceneNoticeSeconds() <= t) {
+                scene = forecast.locked();
+            }
+        }
         computeCapacities(t);
 
         for (Link l : links) {
@@ -161,9 +175,17 @@ public final class FlowSimulation {
         double sat = cfg.saturationFlowVpsPerLane();
         for (Node node : nodes) {
             if (node.control == Control.SIGNAL) {
-                SignalTiming.Phase phase = SignalTiming.phaseAt(node.plan, cfg, t);
+                int i = node.eb.intersection();
+                SignalTiming.Phase phase = phaseAt(i, t);
                 double main = phase.mainDischarges() ? sat * node.capacityFactor : 0;
                 double cross = phase.crossDischarges() ? sat * node.capacityFactor : 0;
+                if (stageAt(i, t).blocking()) {
+                    // Both lanes take turns through the one lane left beside the wrecks.
+                    main *= cfg.scenePassFactor();
+                    cross *= cfg.sceneCrossFactor();
+                } else {
+                    main *= sharedLeftFactor(node);
+                }
                 node.eb.capacityThisTick = main * node.eb.lanes();
                 node.wb.capacityThisTick = main * node.wb.lanes();
                 node.nb.capacityThisTick = cross * node.nb.lanes();
@@ -238,7 +260,7 @@ public final class FlowSimulation {
                     continue;
                 }
                 double stay = a;
-                if (d.isArterial() && node.control == Control.SIGNAL) {
+                if (d.isArterial() && jughandles(node)) {
                     // Jughandle: left-turners peel off before the stop line and wait with the side street.
                     double jug = a * node.spec.jughandleShare();
                     stay = a - jug;
@@ -310,16 +332,16 @@ public final class FlowSimulation {
     // ------------------------------------------------------------------ movement shares
 
     /**
-     * Share of the traffic arriving on an approach that makes a movement. On the state route at a
-     * signal, left-turners leave by the jughandle ({@link Movement#JUGHANDLE}) and none turn left
-     * at the stop line. Shares sum to 1.
+     * Share of the traffic arriving on an approach that makes a movement. On a state route with
+     * jughandles, left-turners at a signal leave by the jughandle ({@link Movement#JUGHANDLE}) and
+     * none turn left at the stop line. Shares sum to 1.
      */
     public double movementShare(int intersection, Direction from, Movement movement) {
         Node node = nodes[intersection];
-        boolean jughandles = from.isArterial() && node.control == Control.SIGNAL;
+        boolean jughandles = from.isArterial() && jughandles(node);
         double jug = jughandles ? node.spec.jughandleShare() : 0.0;
         double right = from.isArterial() ? node.spec.rightShare() : rightShare(node, from);
-        double left = from.isArterial() ? (jughandles ? 0.0 : node.spec.jughandleShare()) : leftShare(node, from);
+        double left = jughandles ? 0.0 : leftShare(node, from);
         return switch (movement) {
             case JUGHANDLE -> jug;
             case RIGHT -> right;
@@ -328,10 +350,31 @@ public final class FlowSimulation {
         };
     }
 
+    /** True if left turns off the state route here are made by jughandle. */
+    private boolean jughandles(Node node) {
+        return spec.jughandles() && node.control == Control.SIGNAL;
+    }
+
+    /** Left turns are banned at an intersection while a crash scene blocks the middle of it. */
+    private boolean leftsBanned(Node node) {
+        return scene != null && nodes[scene.intersection()] == node && scene.stageAt(tick).blocking();
+    }
+
+    /**
+     * Capacity left on a state-route approach where left-turners share the inside through lane
+     * and wait in it for a gap in oncoming traffic (no jughandle, no turn lane).
+     */
+    private double sharedLeftFactor(Node node) {
+        if (node.control != Control.SIGNAL || spec.jughandles() || leftsBanned(node)) {
+            return 1.0;
+        }
+        return 1.0 / (1.0 + node.spec.jughandleShare() * (cfg.permittedLeftEquivalent() - 1.0));
+    }
+
     /** Share of an approach's discharge that turns right. */
-    private static double rightShare(Node node, Direction d) {
+    private double rightShare(Node node, Direction d) {
         return switch (d) {
-            case EB, WB -> node.control == Control.SIGNAL
+            case EB, WB -> jughandles(node)
                     ? node.spec.rightShare() / (1.0 - node.spec.jughandleShare())
                     : node.spec.rightShare();
             case NB -> node.spec.crossToEastShare();
@@ -339,20 +382,27 @@ public final class FlowSimulation {
         };
     }
 
-    /** Share of an approach's discharge that turns left (zero on signalized arterial approaches: jughandle). */
-    private static double leftShare(Node node, Direction d) {
+    /**
+     * Share of an approach's discharge that turns left in the intersection: none on the state
+     * route where there is a jughandle, and none anywhere while a crash scene bans left turns
+     * (those drivers go straight on).
+     */
+    private double leftShare(Node node, Direction d) {
+        if (leftsBanned(node)) {
+            return 0.0;
+        }
         return switch (d) {
-            case EB, WB -> node.control == Control.SIGNAL ? 0.0 : node.spec.jughandleShare();
+            case EB, WB -> jughandles(node) ? 0.0 : node.spec.jughandleShare();
             case NB -> node.spec.crossToWestShare();
             case SB -> node.spec.crossToEastShare();
         };
     }
 
-    private static double throughShare(Node node, Direction d) {
+    private double throughShare(Node node, Direction d) {
         return Math.max(0, 1.0 - rightShare(node, d) - leftShare(node, d));
     }
 
-    private static double eastShare(Node node, Direction d) {
+    private double eastShare(Node node, Direction d) {
         return switch (d) {
             case EB -> throughShare(node, d);
             case WB -> 0;
@@ -361,7 +411,7 @@ public final class FlowSimulation {
         };
     }
 
-    private static double westShare(Node node, Direction d) {
+    private double westShare(Node node, Direction d) {
         return switch (d) {
             case WB -> throughShare(node, d);
             case EB -> 0;
@@ -370,7 +420,7 @@ public final class FlowSimulation {
         };
     }
 
-    private static double northExitShare(Node node, Direction d) {
+    private double northExitShare(Node node, Direction d) {
         return switch (d) {
             case NB -> throughShare(node, d);
             case SB -> 0;
@@ -379,7 +429,7 @@ public final class FlowSimulation {
         };
     }
 
-    private static double southExitShare(Node node, Direction d) {
+    private double southExitShare(Node node, Direction d) {
         return switch (d) {
             case SB -> throughShare(node, d);
             case NB -> 0;
@@ -404,6 +454,14 @@ public final class FlowSimulation {
     /** Scales discharge at an intersection, e.g. below 1 while a work zone is in place. */
     public void setCapacityFactor(int intersection, double factor) {
         nodes[intersection].capacityFactor = Math.max(0.05, factor);
+    }
+
+    /**
+     * Sets how far the cross street is from square (degrees). Geometry only: it changes what is
+     * drawn and the crash model, not discharge rates.
+     */
+    public void setSkewDeg(int intersection, double degrees) {
+        nodes[intersection].skewDeg = Math.max(0, degrees);
     }
 
     /** Sets the number of through lanes on both state-route approaches to an intersection. */
@@ -458,12 +516,89 @@ public final class FlowSimulation {
         return nodes[intersection].control;
     }
 
+    /** How far the cross street is from square to the route, degrees. */
+    public double skewDeg(int intersection) {
+        return nodes[intersection].skewDeg;
+    }
+
     public double capacityFactor(int intersection) {
         return nodes[intersection].capacityFactor;
     }
 
+    /** What the signal, or the officer directing traffic, is showing now. */
     public SignalTiming.Phase phase(int intersection) {
-        return SignalTiming.phaseAt(nodes[intersection].plan, cfg, tick);
+        return phaseAt(intersection, tick);
+    }
+
+    private SignalTiming.Phase phaseAt(int intersection, long t) {
+        Scene.Stage stage = stageAt(intersection, t);
+        if (stage == Scene.Stage.HOLD) {
+            return SignalTiming.Phase.ALL_RED_AFTER_MAIN;
+        }
+        if (stage == Scene.Stage.POLICE) {
+            return SignalTiming.phaseAt(policePlan(), cfg, t);
+        }
+        return SignalTiming.phaseAt(nodes[intersection].plan, cfg, t);
+    }
+
+    /** How the officers share out the time: their first main-street "go" starts as they arrive. */
+    private SignalPlan policePlan() {
+        int cycle = cfg.scenePoliceCycleSeconds();
+        return new SignalPlan(cycle, cfg.scenePoliceMainSplit(), (int) (scene.policeTick() % cycle));
+    }
+
+    private Scene.Stage stageAt(int intersection, long t) {
+        return scene != null && scene.intersection() == intersection ? scene.stageAt(t) : Scene.Stage.PENDING;
+    }
+
+    // ------------------------------------------------------------------ crash scene
+
+    /**
+     * Schedules a crash scene: a left-turner on the state route is hit by an oncoming car in
+     * the middle of the intersection. It happens a few seconds into the last main-street green
+     * that starts by {@code latestTick}, so that the picture can show it; what follows runs to
+     * the timetable in {@link SimConfig}.
+     */
+    public void scheduleScene(int intersection, long latestTick) {
+        if (scene != null) {
+            throw new IllegalStateException("a crash scene is already under way");
+        }
+        sceneNode = intersection;
+        sceneLatest = latestTick;
+    }
+
+    /** The crash scene: its forecast before the crash, its fixed timetable after. Null if none is scheduled. */
+    public Scene scene() {
+        if (scene != null) {
+            return scene;
+        }
+        return sceneNode < 0 ? null : forecastScene();
+    }
+
+    /** Stage of the crash scene at an intersection now ({@code PENDING} where there is none). */
+    public Scene.Stage sceneStage(int intersection) {
+        return stageAt(intersection, tick);
+    }
+
+    private Scene forecastScene() {
+        Node node = nodes[sceneNode];
+        long crash = Math.max(tick, sceneLatest);
+        if (node.control == Control.SIGNAL) {
+            int cycle = node.plan.cycleSeconds();
+            int lead = Math.min(cfg.sceneGreenLeadSeconds(), Math.max(0, SignalTiming.mainGreenSeconds(node.plan, cfg) - 1));
+            long from = Math.max(tick, sceneLatest - cycle + 1);
+            crash = from + Math.floorMod(lead - SignalTiming.secondsIntoCycle(node.plan, from), cycle);
+        }
+        long police = crash + cfg.ticksForClockMinutes(cfg.scenePoliceAfterMinutes());
+        long tow = crash + cfg.ticksForClockMinutes(cfg.sceneTowAfterMinutes());
+        long hold = Math.max(police, tow - cfg.sceneHoldLeadSeconds());
+        long loaded = tow + cfg.ticksForClockMinutes(cfg.sceneLoadMinutes());
+        return new Scene(sceneNode, crash, police, hold, tow, loaded, loaded + cfg.sceneReopenSeconds(), false);
+    }
+
+    /** True if left turns off the state route at this intersection are made by jughandle. */
+    public boolean hasJughandles(int intersection) {
+        return jughandles(nodes[intersection]);
     }
 
     /**
@@ -477,7 +612,8 @@ public final class FlowSimulation {
             return roundaboutCapacityVph(l.lanes(), cfg.roundaboutNominalConflictVph());
         }
         double ratio = d.isArterial()
-                ? SignalTiming.mainGreenRatio(node.plan, cfg) : SignalTiming.crossGreenRatio(node.plan, cfg);
+                ? SignalTiming.mainGreenRatio(node.plan, cfg) * sharedLeftFactor(node)
+                : SignalTiming.crossGreenRatio(node.plan, cfg);
         return l.lanes() * cfg.saturationFlowVphPerLane() * ratio;
     }
 

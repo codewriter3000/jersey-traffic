@@ -19,6 +19,8 @@ import javafx.scene.image.Image;
 import javafx.scene.paint.Color;
 import javafx.scene.text.TextAlignment;
 
+import java.util.List;
+
 /**
  * Paints the map canvas: graph paper, roads, vehicle symbols, signals and drafting furniture.
  * Reads the session and the visualizer; changes nothing. Everything is drawn directly on one
@@ -27,7 +29,6 @@ import javafx.scene.text.TextAlignment;
 final class MapRenderer {
 
     private static final double LANE = MapGeometry.LANE;
-    private static final double MEDIAN = MapGeometry.MEDIAN;
     private static final double SHOULDER = MapGeometry.SHOULDER;
 
     /** Everything one repaint needs. */
@@ -41,14 +42,20 @@ final class MapRenderer {
         long flipFrame;
         /** Animation time in seconds, derived from the flipbook counter. */
         double animSeconds;
+        /** How far into the next simulation tick to draw the cars, 0 to 1 (see VehicleVisualizer#symbols(double)). */
+        double vehicleAlpha = 1;
     }
 
     private final Theme theme;
     private final Sprites sprites;
+    private final RoadRenderer roads;
+    private final SignalRenderer signals;
 
     MapRenderer(Theme theme, Sprites sprites) {
         this.theme = theme;
         this.sprites = sprites;
+        this.roads = new RoadRenderer(theme);
+        this.signals = new SignalRenderer(theme);
     }
 
     void draw(GraphicsContext gc, double w, double h, Frame f) {
@@ -59,15 +66,20 @@ final class MapRenderer {
         drawGrain(gc, w, h);
         drawGrid(gc, w, h, f.camera);
         if (f.session != null) {
+            f.geometry.syncSkew(f.session.sim());
             drawDistricts(gc, f, boil, false);
             drawRoads(gc, f, boil);
             drawDimensions(gc, f, boil);
             drawDistricts(gc, f, boil, true);
             drawQueues(gc, f, boil);
             drawVehicles(gc, f);
+            drawScene(gc, f);
             drawFurniture(gc, f, boil);
             drawSelection(gc, f, boil);
             drawNight(gc, w, h, f.session.hourOfDay());
+            if (darkness(f.session.hourOfDay()) > 0) {
+                signals.draw(gc, f, true);           // lit lamps glow through the night wash
+            }
         }
         drawSheet(gc, w, h, f, boil);
         if (f.session != null) {
@@ -119,8 +131,8 @@ final class MapRenderer {
         return sim.approach(node, Direction.EB).lanes();
     }
 
-    private static double halfY(FlowSimulation sim, int node) {
-        return MapGeometry.mainHalfWidth(mainLanes(sim, node));
+    private static double halfY(MapGeometry geo, FlowSimulation sim, int node) {
+        return geo.mainHalfWidth(mainLanes(sim, node));
     }
 
     private void fillWorld(GraphicsContext gc, Camera cam, double x0, double y0, double x1, double y1) {
@@ -146,8 +158,8 @@ final class MapRenderer {
         MapGeometry geo = f.geometry;
         Camera cam = f.camera;
         double leg = geo.crossLeg();
-        double top = -(MapGeometry.mainHalfWidth(3) + leg + 26);
-        double bottom = MapGeometry.mainHalfWidth(3) + leg + 26;
+        double top = -(geo.mainHalfWidth(3) + leg + 26);
+        double bottom = geo.mainHalfWidth(3) + leg + 26;
         // District names sit under the dimension line, clear of the street names on the north legs.
         double nameSize = labelSize(cam, 11);
         double nameY = dimensionY(f) + nameGap(cam);
@@ -158,8 +170,9 @@ final class MapRenderer {
             boolean last = i == geo.size() - 1;
             boolean boundary = !last && !level.districtOf(i).id().equals(level.districtOf(i + 1).id());
             if (boundary || last) {
-                double left = runStart == 0 ? geo.nodeX(0) - geo.entryStub() : (geo.nodeX(runStart - 1) + geo.nodeX(runStart)) / 2;
-                double right = last ? geo.nodeX(i) + geo.entryStub() : (geo.nodeX(i) + geo.nodeX(i + 1)) / 2;
+                double left = geo.warpX(runStart == 0 ? geo.nodeX(0) - geo.entryStub()
+                        : (geo.nodeX(runStart - 1) + geo.nodeX(runStart)) / 2, 0);
+                double right = geo.warpX(last ? geo.nodeX(i) + geo.entryStub() : (geo.nodeX(i) + geo.nodeX(i + 1)) / 2, 0);
                 if (names) {
                     String name = level.districtOf(i).name();
                     plate(gc, name, nameSize, cam.sx((left + right) / 2), nameY);
@@ -185,43 +198,19 @@ final class MapRenderer {
         Camera cam = f.camera;
         int n = geo.size();
         CorridorSpec spec = geo.spec();
-        double leg = geo.crossLeg();
-        double stub = geo.entryStub();
+        roads.draw(gc, sim, geo, cam);
 
-        // Cross-street legs.
+        // Street name at the end of each north leg. When the key map or zoom buttons would cover
+        // it, it slides down the leg and sits on a paper patch, like a label on a cut-off sheet.
         for (int i = 0; i < n; i++) {
-            int crossLanes = spec.intersections().get(i).crossLanes();
-            double half = halfY(sim, i);
-            double cw = crossLanes * LANE + SHOULDER;
-            double x = geo.nodeX(i);
-            gc.setFill(theme.color("road"));
-            fillWorld(gc, cam, x - cw, half, x + cw, half + leg);
-            fillWorld(gc, cam, x - cw, -half - leg, x + cw, -half);
-            gc.setStroke(theme.color("road_edge"));
-            gc.setLineWidth(1.5);
-            for (int side = -1; side <= 1; side += 2) {
-                lineWorld(gc, cam, x + side * cw, half, x + side * cw, half + leg, 2000 + i * 10 + side, boil);
-                lineWorld(gc, cam, x + side * cw, -half, x + side * cw, -half - leg, 2005 + i * 10 + side, boil);
-            }
-            gc.setStroke(theme.color("amber"));
-            gc.setLineWidth(1.3);
-            lineWorld(gc, cam, x - 1.2, half + 2, x - 1.2, half + leg, 2100 + i, boil);
-            lineWorld(gc, cam, x + 1.2, half + 2, x + 1.2, half + leg, 2110 + i, boil);
-            lineWorld(gc, cam, x - 1.2, -half - 2, x - 1.2, -half - leg, 2120 + i, boil);
-            lineWorld(gc, cam, x + 1.2, -half - 2, x + 1.2, -half - leg, 2130 + i, boil);
-
-            if (sim.control(i) == FlowSimulation.Control.SIGNAL) {
-                drawJughandles(gc, cam, geo, i, mainLanes(sim, i), boil);
-            }
-
-            // Street name at the end of the north leg. When the key map or zoom buttons would cover
-            // it, it slides down the leg and sits on a paper patch, like a label on a cut-off sheet.
+            double top = geo.boxHalfY(mainLanes(sim, i)) + geo.crossLeg();
+            double x = geo.warpX(geo.nodeX(i), -top);
             double nameSize = labelSize(cam, 10);
             String name = spec.intersections().get(i).name();
-            double nameY = cam.sy(-half - leg) - 4;
+            double nameY = cam.sy(-top) - 4;
             double floor = cam.insetTop() + nameSize + 4;
             gc.setFont(theme.bold(nameSize));
-            if (nameY < floor && floor < cam.sy(-half) - 10) {
+            if (nameY < floor && floor < cam.sy(-halfY(geo, sim, i)) - 10) {
                 nameY = floor;
                 plate(gc, name, nameSize, cam.sx(x), nameY - nameSize / 2 - 1);
             }
@@ -231,52 +220,11 @@ final class MapRenderer {
             gc.fillText(name, cam.sx(x), nameY);
         }
 
-        // State route, segment by segment (stubs included). South half carries eastbound traffic.
-        for (int s = -1; s < n; s++) {
-            double x0 = s < 0 ? geo.nodeX(0) - geo.boxHalfX(0) - stub : geo.nodeX(s) + geo.boxHalfX(s);
-            double x1 = s == n - 1 ? geo.nodeX(n - 1) + geo.boxHalfX(n - 1) + stub
-                    : geo.nodeX(s + 1) - geo.boxHalfX(s + 1);
-            int southLanes = sim.approach(Math.min(n - 1, s + 1), Direction.EB).lanes();
-            int northLanes = sim.approach(Math.max(0, s), Direction.WB).lanes();
-            drawHalf(gc, cam, x0, x1, southLanes, 1, 3000 + s * 20L, boil);
-            drawHalf(gc, cam, x0, x1, northLanes, -1, 3010 + s * 20L, boil);
-            gc.setFill(theme.color("ink_faint", 0.55));
-            fillWorld(gc, cam, x0, -MEDIAN / 2, x1, MEDIAN / 2);
-        }
-
-        // Intersections.
-        for (int i = 0; i < n; i++) {
-            double x = geo.nodeX(i);
-            double bx = geo.boxHalfX(i);
-            double half = halfY(sim, i);
-            if (sim.control(i) == FlowSimulation.Control.ROUNDABOUT) {
-                double r = MapGeometry.roundaboutRadius(mainLanes(sim, i));
-                gc.setFill(theme.color("road"));
-                gc.fillOval(cam.sx(x - r), cam.sy(-r), 2 * r * cam.zoom(), 2 * r * cam.zoom());
-                gc.setStroke(theme.color("road_edge"));
-                gc.setLineWidth(1.6);
-                Pencil.circle(gc, cam.sx(x), cam.sy(0), r * cam.zoom(), 4000 + i, boil, 0.8);
-                sprites.draw(gc, SpriteNames.ROUNDABOUT_ISLAND, 0, theme.mode(), cam.sx(x), cam.sy(0),
-                        r * 1.05 * cam.zoom(), 0);
-            } else {
-                gc.setFill(theme.color("road"));
-                fillWorld(gc, cam, x - bx, -half, x + bx, half);
-                int lanes = mainLanes(sim, i);
-                int crossLanes = spec.intersections().get(i).crossLanes();
-                gc.setStroke(theme.color("ink"));
-                gc.setLineWidth(Math.max(2, 3.2 * cam.zoom()));
-                lineWorld(gc, cam, x - bx, MEDIAN / 2, x - bx, MEDIAN / 2 + lanes * LANE, 4100 + i, boil);
-                lineWorld(gc, cam, x + bx, -MEDIAN / 2, x + bx, -MEDIAN / 2 - lanes * LANE, 4110 + i, boil);
-                lineWorld(gc, cam, x, half, x + crossLanes * LANE, half, 4120 + i, boil);
-                lineWorld(gc, cam, x, -half, x - crossLanes * LANE, -half, 4130 + i, boil);
-            }
-        }
-
         // Route marker on the west stub.
         String number = spec.routeName().replaceAll("[^0-9]", "");
         if (!number.isEmpty()) {
-            double cx = cam.sx(geo.nodeX(0) - geo.boxHalfX(0) - stub + 60);
-            double cy = cam.sy(-MapGeometry.mainHalfWidth(2) - 30);
+            double cx = cam.sx(geo.warpX(geo.nodeX(0) - geo.boxHalfX(0) - geo.entryStub() + 60, 0));
+            double cy = cam.sy(-geo.mainHalfWidth(2) - 30);
             double r = Math.max(10, 15 * Math.sqrt(cam.zoom()));
             gc.setFill(theme.color("paper"));
             gc.fillOval(cx - r, cy - r, 2 * r, 2 * r);
@@ -288,55 +236,6 @@ final class MapRenderer {
             gc.setTextAlign(TextAlignment.CENTER);
             gc.setTextBaseline(VPos.CENTER);
             gc.fillText(number, cx, cy);
-        }
-    }
-
-    private void drawHalf(GraphicsContext gc, Camera cam, double x0, double x1, int lanes, int sign, long key,
-                          long boil) {
-        double inner = sign * MEDIAN / 2;
-        double outer = sign * (MEDIAN / 2 + lanes * LANE + SHOULDER);
-        gc.setFill(theme.color("road"));
-        fillWorld(gc, cam, x0, inner, x1, outer);
-        gc.setStroke(theme.color("road_edge"));
-        gc.setLineWidth(1.6);
-        lineWorld(gc, cam, x0, outer, x1, outer, key, boil);
-        gc.setLineWidth(2.0);
-        gc.setStroke(theme.color("ink"));
-        lineWorld(gc, cam, x0, inner, x1, inner, key + 1, boil);
-        gc.setStroke(theme.color("ink_soft"));
-        gc.setLineWidth(1.0);
-        for (int k = 1; k < lanes; k++) {
-            double y = sign * (MEDIAN / 2 + k * LANE);
-            Pencil.dashed(gc, cam.sx(x0), cam.sy(y), cam.sx(x1), cam.sy(y), Math.max(5, 12 * cam.zoom()),
-                    Math.max(5, 12 * cam.zoom()), key + 2 + k, boil, 0.4);
-        }
-    }
-
-    /**
-     * Forward jughandle ramps, the New Jersey left turn: drawn from the same paths the vehicle
-     * symbols follow. An ink stroke with a narrower road-coloured stroke on top gives an
-     * outlined roadway.
-     */
-    private void drawJughandles(GraphicsContext gc, Camera cam, MapGeometry geo, int node, int mainLanes, long boil) {
-        for (Direction arterial : new Direction[] {Direction.EB, Direction.WB}) {
-            java.util.List<double[]> pts = geo.ramp(node, arterial, mainLanes).roadway();
-            for (int pass = 0; pass < 2; pass++) {
-                gc.setStroke(theme.color(pass == 0 ? "road_edge" : "road"));
-                gc.setLineWidth((pass == 0 ? LANE + 3 : LANE) * cam.zoom());
-                gc.setLineCap(javafx.scene.shape.StrokeLineCap.BUTT);
-                gc.beginPath();
-                for (int k = 0; k < pts.size(); k++) {
-                    double sx = cam.sx(pts.get(k)[0]);
-                    double sy = cam.sy(pts.get(k)[1]);
-                    if (k == 0) {
-                        gc.moveTo(sx, sy);
-                    } else {
-                        gc.lineTo(sx, sy);
-                    }
-                }
-                gc.stroke();
-            }
-            gc.setLineCap(javafx.scene.shape.StrokeLineCap.SQUARE);
         }
     }
 
@@ -356,8 +255,8 @@ final class MapRenderer {
         gc.setTextAlign(TextAlignment.CENTER);
         gc.setTextBaseline(VPos.BOTTOM);
         for (int i = 0; i < geo.size() - 1; i++) {
-            double x0 = cam.sx(geo.nodeX(i));
-            double x1 = cam.sx(geo.nodeX(i + 1));
+            double x0 = cam.sx(geo.drawX(i));
+            double x1 = cam.sx(geo.drawX(i + 1));
             Pencil.line(gc, x0, y, x1, y, 5000 + i, boil, 0.5);
             for (double x : new double[] {x0, x1}) {
                 Pencil.line(gc, x, y - 7, x, y + 7, 5100 + i + (long) x, boil, 0.3);
@@ -382,7 +281,7 @@ final class MapRenderer {
      */
     private double bottomLift(Frame f) {
         Camera cam = f.camera;
-        double half = MapGeometry.mainHalfWidth(3);
+        double half = f.geometry.mainHalfWidth(3);
         double leg = f.geometry.crossLeg();
         double lowest = cam.sy(half + leg + 30) + nameGap(cam) + labelSize(cam, 11) / 2 + 3;
         double limit = cam.sy(cam.visibleMaxY());
@@ -392,7 +291,7 @@ final class MapRenderer {
 
     /** Canvas y of the dimension line under the cross streets. */
     private double dimensionY(Frame f) {
-        return f.camera.sy(MapGeometry.mainHalfWidth(3) + f.geometry.crossLeg() + 30) - bottomLift(f);
+        return f.camera.sy(f.geometry.mainHalfWidth(3) + f.geometry.crossLeg() + 30) - bottomLift(f);
     }
 
     /** Canvas distance from the dimension line down to the district names: never less than a line. */
@@ -425,13 +324,20 @@ final class MapRenderer {
             int node = l.intersection();
             int lanes = l.lanes();
             int ml = mainLanes(sim, node);
-            MapGeometry.Pose a = geo.onApproach(node, l.direction(), lanes - 1, ml, 0);
-            MapGeometry.Pose b = geo.onApproach(node, l.direction(), lanes - 1, ml, meters / l.lengthM());
-            // Offset to the outer edge of the outermost lane.
-            double rad = Math.toRadians(a.headingDeg() + 90);
-            double ox = Math.cos(rad) * (LANE / 2 + 1.5);
-            double oy = Math.sin(rad) * (LANE / 2 + 1.5);
-            lineWorld(gc, cam, a.x() + ox, a.y() + oy, b.x() + ox, b.y() + oy, 6000 + l.id(), boil);
+            // Along the outer edge of the outermost through lane (cross streets draw a left-turn lane 0).
+            int lane = l.direction().isArterial() ? lanes - 1 : lanes;
+            double end = meters / l.lengthM();
+            int steps = l.direction().isArterial() ? 1 : 12;
+            for (int k = 0; k < steps; k++) {
+                MapGeometry.Pose a = geo.onApproach(node, l.direction(), lane, ml, end * k / steps);
+                MapGeometry.Pose b = geo.onApproach(node, l.direction(), lane, ml, end * (k + 1) / steps);
+                double rad = Math.toRadians(a.headingDeg() + 90);
+                double ox = Math.cos(rad) * (LANE / 2 + 1.5);
+                double oy = Math.sin(rad) * (LANE / 2 + 1.5);
+                double[] p = geo.warp(a.x() + ox, a.y() + oy);
+                double[] q = geo.warp(b.x() + ox, b.y() + oy);
+                lineWorld(gc, cam, p[0], p[1], q[0], q[1], 6000 + l.id() * 16L + k, boil);
+            }
         }
         gc.setFill(theme.color("red"));
         gc.setFont(theme.bold(labelSize(cam, 10)));
@@ -443,11 +349,11 @@ final class MapRenderer {
                 boolean eastbound = Math.cos(Math.toRadians(o.headingDeg())) > 0;
                 gc.setTextAlign(eastbound ? TextAlignment.LEFT : TextAlignment.RIGHT);
                 double side = eastbound ? 1 : -1;
-                gc.fillText(text, cam.sx(o.x()) + side * 4, cam.sy(o.y() + side * (2 * LANE + SHOULDER + 12)));
+                gc.fillText(text, cam.sx(o.x()) + side * 4, cam.sy(o.y() + side * (LANE + SHOULDER + 4)) + side * 8);
             } else {
                 boolean northbound = Math.sin(Math.toRadians(o.headingDeg())) < 0;
                 gc.setTextAlign(northbound ? TextAlignment.LEFT : TextAlignment.RIGHT);
-                gc.fillText(text, cam.sx(o.x() + (northbound ? LANE + 6 : -LANE - 6)),
+                gc.fillText(text, cam.sx(o.x() + (northbound ? LANE + 4 : -LANE - 4)) + (northbound ? 4 : -4),
                         cam.sy(o.y()) + (northbound ? -8 : 8));
             }
         }
@@ -456,19 +362,63 @@ final class MapRenderer {
     private void drawVehicles(GraphicsContext gc, Frame f) {
         Camera cam = f.camera;
         ThemeMode mode = theme.mode();
-        double carWidth = Math.max(4, MapGeometry.VEHICLE_LENGTH * cam.zoom());
-        for (VehicleVisualizer.Symbol s : f.vehicles.symbols()) {
-            String name = switch (s.kind()) {
-                case CAR_A -> SpriteNames.CAR_A;
-                case CAR_B -> SpriteNames.CAR_B;
-                case TRUCK -> SpriteNames.TRUCK;
-            };
-            Sprite spec = sprites.spec(name);
-            // Each symbol starts its flipbook at a different frame so they do not wobble in unison.
-            int frame = spec.frameAt(f.animSeconds + (s.id() % 7) * 0.31);
-            // Size on the map is fixed per vehicle type, so art can be redrawn at any resolution.
-            double width = carWidth * (s.kind() == VehicleVisualizer.Kind.TRUCK ? MapGeometry.TRUCK_LENGTH_RATIO : 1.0);
-            sprites.draw(gc, name, frame, mode, cam.sx(s.x()), cam.sy(s.y()), width, s.headingDeg());
+        // To scale; a car never shrinks below a few pixels, so traffic still reads zoomed right out.
+        double grow = Math.max(1, 3.0 / (MapGeometry.CAR_LENGTH * cam.zoom()));
+        VehicleVisualizer.SceneProps scene = f.vehicles.sceneProps();
+        boolean lights = scene != null && scene.lightsOn();
+        List<VehicleVisualizer.Symbol> all = f.vehicles.symbols(f.vehicleAlpha);
+        // Wrecks last, so the one on the tow truck's bed is drawn on top of the truck.
+        for (int pass = 0; pass < 2; pass++) {
+            for (VehicleVisualizer.Symbol s : all) {
+                if (s.kind().wreck() != (pass == 1)) {
+                    continue;
+                }
+                String name = switch (s.kind()) {
+                    case CAR_A -> SpriteNames.CAR_A;
+                    case CAR_B -> SpriteNames.CAR_B;
+                    case TRUCK -> SpriteNames.TRUCK;
+                    case WRECK_A -> SpriteNames.WRECK_A;
+                    case WRECK_B -> SpriteNames.WRECK_B;
+                    case POLICE -> SpriteNames.POLICE;
+                    case TOW -> SpriteNames.TOW;
+                };
+                Sprite spec = sprites.spec(name);
+                int frame;
+                if (s.kind() == VehicleVisualizer.Kind.POLICE) {
+                    // The light bar flashes while the scene is live, about three beats a second.
+                    frame = lights ? SpriteNames.POLICE_FRAME_BEAT + (int) (f.animSeconds * 5) % 2
+                            : SpriteNames.POLICE_FRAME_OFF;
+                } else {
+                    // Each symbol starts its flipbook at a different frame so they do not wobble in unison.
+                    frame = spec.frameAt(f.animSeconds + (s.id() % 7) * 0.31);
+                }
+                double length = s.kind().length() * cam.zoom() * grow;
+                double width = s.kind().width() * cam.zoom() * grow;
+                sprites.draw(gc, name, frame, mode, cam.sx(s.x()), cam.sy(s.y()), length, width, s.headingDeg());
+            }
+        }
+    }
+
+    /** A crash scene's officers and flares. Symbols, kept to a readable size whatever the zoom. */
+    private void drawScene(GraphicsContext gc, Frame f) {
+        VehicleVisualizer.SceneProps scene = f.vehicles.sceneProps();
+        if (scene == null) {
+            return;
+        }
+        Camera cam = f.camera;
+        ThemeMode mode = theme.mode();
+        double flare = Math.max(5, 0.45 * MapGeometry.LANE * cam.zoom());
+        Sprite flareSpec = sprites.spec(SpriteNames.FLARE);
+        int k = 0;
+        for (double[] p : scene.flares()) {
+            sprites.draw(gc, SpriteNames.FLARE, flareSpec.frameAt(f.animSeconds + k++ * 0.17), mode,
+                    cam.sx(p[0]), cam.sy(p[1]), flare, 0);
+        }
+        double size = Math.max(13, 0.9 * MapGeometry.LANE * cam.zoom());
+        for (VehicleVisualizer.Officer o : scene.officers()) {
+            int frame = o.waving() ? SpriteNames.OFFICER_FRAME_GO + (int) (f.animSeconds * 2.5) % 2
+                    : SpriteNames.OFFICER_FRAME_STOP;
+            sprites.draw(gc, SpriteNames.OFFICER, frame, mode, cam.sx(o.x()), cam.sy(o.y()), size, o.facingDeg());
         }
     }
 
@@ -480,22 +430,17 @@ final class MapRenderer {
         MapGeometry geo = f.geometry;
         Camera cam = f.camera;
         ThemeMode mode = theme.mode();
-        double head = Math.max(14, 20 * cam.zoom());
+        signals.draw(gc, f, false);
+        // Furniture symbols are kept to a readable size whatever the zoom.
+        double head = Math.max(12, Math.min(26, 6 * cam.zoom()));
         for (int i = 0; i < geo.size(); i++) {
             double x = geo.nodeX(i);
             double bx = geo.boxHalfX(i);
-            double half = halfY(sim, i);
+            double half = halfY(geo, sim, i);
             boolean roundabout = sim.control(i) == FlowSimulation.Control.ROUNDABOUT;
-            if (!roundabout) {
-                SignalTiming.Phase phase = sim.phase(i);
-                sprites.draw(gc, SpriteNames.SIGNAL_HEAD, frameFor(SignalTiming.mainAspect(phase)), mode,
-                        cam.sx(x + bx) + head * 0.7, cam.sy(half) + head * 0.7, head, 0);
-                sprites.draw(gc, SpriteNames.SIGNAL_HEAD, frameFor(SignalTiming.crossAspect(phase)), mode,
-                        cam.sx(x - bx) - head * 0.7, cam.sy(-half) - head * 0.7, head, 0);
-            }
             if (session.hasCameras(i)) {
                 double cw = Math.max(11, 16 * cam.zoom());
-                sprites.draw(gc, SpriteNames.CAMERA_POLE, 0, mode, cam.sx(x + bx) + head * 0.7,
+                sprites.draw(gc, SpriteNames.CAMERA_POLE, 0, mode, cam.sx(geo.warpX(x + bx, half)) + head * 0.7,
                         cam.sy(half) + head * 1.9, cw, 0);
             }
             if (session.underConstruction(i) != null) {
@@ -504,23 +449,26 @@ final class MapRenderer {
                 double bw = Math.max(9, 13 * cam.zoom());
                 for (int k = 0; k < 8; k++) {
                     double a = Math.PI / 8 + k * Math.PI / 4;
+                    double by = Math.sin(a) * (half + 14);
                     sprites.draw(gc, SpriteNames.WORK_ZONE_BARREL, (frame + k) % barrel.frames(), mode,
-                            cam.sx(x + Math.cos(a) * (bx + 16)), cam.sy(Math.sin(a) * (half + 14)), bw, 0);
+                            cam.sx(geo.warpX(x + Math.cos(a) * (bx + 16), by)), cam.sy(by), bw, 0);
                 }
                 gc.setFill(theme.color("amber"));
                 gc.setFont(theme.bold(labelSize(cam, 10)));
                 gc.setTextAlign(TextAlignment.CENTER);
                 gc.setTextBaseline(VPos.TOP);
-                gc.fillText("WORK ZONE " + Math.round(session.constructionHoursLeft(i)) + "h", cam.sx(x),
-                        cam.sy(half + 62));
+                gc.fillText("WORK ZONE " + Math.round(session.constructionHoursLeft(i)) + "h",
+                        cam.sx(geo.warpX(x, half + 62)), cam.sy(half + 62));
             }
+            drawCrash(gc, f, i, boil);
 
-            // Level-of-service letter in the middle of the intersection.
+            // Level-of-service letter off the south-west corner, clear of the traffic in the box.
             char los = StatsCollector.levelOfService(session.liveDelay(i));
             String role = los <= 'C' ? "green" : los <= 'E' ? "amber" : "red";
-            double r = Math.max(10, 13 * Math.sqrt(cam.zoom()));
-            double cx = cam.sx(x);
-            double cy = cam.sy(0);
+            double[] badge = losBadge(cam, geo, sim, i);
+            double cx = badge[0];
+            double cy = badge[1];
+            double r = badge[2];
             gc.setFill(theme.color("paper"));
             gc.fillOval(cx - r, cy - r, 2 * r, 2 * r);
             gc.setStroke(theme.color(role));
@@ -534,12 +482,109 @@ final class MapRenderer {
         }
     }
 
-    private static int frameFor(SignalTiming.Aspect aspect) {
-        return switch (aspect) {
-            case GREEN -> SpriteNames.SIGNAL_FRAME_GREEN;
-            case YELLOW -> SpriteNames.SIGNAL_FRAME_YELLOW;
-            case RED -> SpriteNames.SIGNAL_FRAME_RED;
+    /**
+     * A crash scene blocking a lane: two vehicles at an angle in the intersection, flares, and a
+     * label with the time left to clear it. A symbol, kept readable whatever the zoom.
+     */
+    private void drawCrash(GraphicsContext gc, Frame f, int i, long boil) {
+        com.micharski.jerseytraffic.game.Safety.Crash crash = f.session.activeCrash(i);
+        if (crash == null) {
+            return;
+        }
+        Camera cam = f.camera;
+        MapGeometry geo = f.geometry;
+        if (crash.type() == com.micharski.jerseytraffic.game.Safety.CrashType.LEFT_TURN) {
+            drawSceneLabel(gc, f, i);                // the wrecks, police and tow truck are drawn as vehicles
+            return;
+        }
+        // On the near (eastbound) side of the box, where a crossing car is struck.
+        double wy = geo.mainLaneOffset(0);
+        double sx = cam.sx(geo.warpX(geo.nodeX(i), wy));
+        double sy = cam.sy(wy);
+        double u = Math.max(20, Math.min(34, MapGeometry.CAR_LENGTH * cam.zoom() * 1.3));
+        double angle = crash.type() == com.micharski.jerseytraffic.game.Safety.CrashType.ANGLE ? 70
+                : crash.type() == com.micharski.jerseytraffic.game.Safety.CrashType.REAR_END ? 8 : 22;
+        gc.save();
+        gc.translate(sx, sy);
+        gc.setLineWidth(1.6);
+        for (int k = 0; k < 2; k++) {
+            gc.save();
+            gc.translate(k == 0 ? -u * 0.42 : u * 0.42, k == 0 ? 0 : -u * 0.12);
+            gc.rotate(k == 0 ? 0 : -angle);
+            gc.setFill(theme.color("paper"));
+            gc.fillRect(-u / 2, -u * 0.19, u, u * 0.38);
+            gc.setStroke(theme.color("red"));
+            Pencil.rect(gc, -u / 2, -u * 0.19, u, u * 0.38, 7500 + i * 4L + k, boil, 0.4);
+            gc.restore();
+        }
+        // Impact star.
+        gc.setStroke(theme.color("red"));
+        for (int k = 0; k < 8; k++) {
+            double a = k * Math.PI / 4 + 0.2;
+            double r0 = u * 0.12;
+            double r1 = u * (k % 2 == 0 ? 0.42 : 0.28);
+            Pencil.line(gc, Math.cos(a) * r0, Math.sin(a) * r0, Math.cos(a) * r1, Math.sin(a) * r1,
+                    7600 + i * 8L + k, boil, 0.3);
+        }
+        gc.restore();
+        double hours = Math.max(0, (crash.clearTick() - f.session.sessionTick())
+                / (double) f.session.config().sim().secondsPerClockHour());
+        String text = "CRASH " + crash.type().label() + (crash.injury() ? ", INJURIES" : "")
+                + String.format("  CLEARS IN %.0f MIN", Math.ceil(hours * 60));
+        double size = labelSize(cam, 10);
+        double ty = sy - u * 0.9;
+        plate(gc, text, size, sx, ty);
+        gc.setFill(theme.color("red"));
+        gc.setFont(theme.bold(size));
+        gc.setTextAlign(TextAlignment.CENTER);
+        gc.setTextBaseline(VPos.CENTER);
+        gc.fillText(text, sx, ty);
+    }
+
+    /** What is going on at the scripted crash scene, lettered off the north-east corner of the intersection. */
+    private void drawSceneLabel(GraphicsContext gc, Frame f, int i) {
+        FlowSimulation sim = f.session.sim();
+        com.micharski.jerseytraffic.sim.Scene scene = sim.scene();
+        if (scene == null) {
+            return;
+        }
+        double perMinute = f.session.config().sim().secondsPerClockHour() / 60.0;
+        long now = sim.now();
+        String[] lines = switch (sim.sceneStage(i)) {
+            case CRASH -> new String[] {"CRASH: LEFT TURN", String.format("POLICE IN %.0f MIN",
+                    Math.max(1, Math.ceil((scene.policeTick() - now) / perMinute)))};
+            case POLICE -> new String[] {"POLICE DIRECTING TRAFFIC", String.format("TOW TRUCK IN %.0f MIN",
+                    Math.max(1, Math.ceil((scene.towTick() - now) / perMinute)))};
+            case HOLD -> now < scene.loadedTick()
+                    ? new String[] {"ALL TRAFFIC HELD", "TOW TRUCK LOADING"} : new String[] {"REOPENING"};
+            default -> null;
         };
+        if (lines == null) {
+            return;
+        }
+        Camera cam = f.camera;
+        MapGeometry geo = f.geometry;
+        double half = halfY(geo, sim, i);
+        double size = labelSize(cam, 10);
+        // In the wide corner of the crossing, where no road runs: below the state route if the
+        // side road leans east going north, above it otherwise.
+        boolean below = sim.skewDeg(i) > 0;
+        double room = gc.getCanvas().getWidth();
+        double left = cam.sx(geo.warpX(geo.nodeX(i) + geo.boxHalfX(i), below ? half : -half)) + 26;   // clear of the signal head
+        double pitch = size + 5;
+        double top = below ? cam.sy(half) + size * 1.4 : cam.sy(-half) - size * 0.9 - pitch * (lines.length - 1);
+        for (int k = 0; k < lines.length; k++) {
+            String text = lines[k];
+            double width = text.length() * size * 0.62 + 8;   // as plate() sizes it
+            double sx = Math.max(width / 2 + 6, Math.min(room - width / 2 - 6, left + width / 2));   // all of it on the sheet
+            double sy = top + k * pitch;
+            gc.setFont(theme.bold(size));
+            plate(gc, text, size, sx, sy);
+            gc.setFill(theme.color("red"));
+            gc.setTextAlign(TextAlignment.CENTER);
+            gc.setTextBaseline(VPos.CENTER);
+            gc.fillText(text, sx, sy);
+        }
     }
 
     private void drawSelection(GraphicsContext gc, Frame f, long boil) {
@@ -547,9 +592,9 @@ final class MapRenderer {
             return;
         }
         Camera cam = f.camera;
-        double half = halfY(f.session.sim(), f.selected);
+        double half = halfY(f.geometry, f.session.sim(), f.selected);
         double r = Math.max(26, (half + 30) * cam.zoom());
-        double cx = cam.sx(f.geometry.nodeX(f.selected));
+        double cx = cam.sx(f.geometry.drawX(f.selected));
         double cy = cam.sy(0);
         gc.setStroke(theme.color("blue"));
         gc.setLineWidth(2.0);
@@ -622,13 +667,15 @@ final class MapRenderer {
         double legY = r[3] * 0.28;
         gc.setStroke(theme.color("ink"));
         gc.setLineWidth(2.2);
-        gc.strokeLine(kx.applyAsDouble(geo.nodeX(0) - geo.entryStub()), midY,
-                kx.applyAsDouble(geo.nodeX(geo.size() - 1) + geo.entryStub()), midY);
+        gc.strokeLine(kx.applyAsDouble(geo.warpX(geo.nodeX(0) - geo.entryStub(), 0)), midY,
+                kx.applyAsDouble(geo.warpX(geo.nodeX(geo.size() - 1) + geo.entryStub(), 0)), midY);
         gc.setLineWidth(1.2);
         for (int i = 0; i < geo.size(); i++) {
-            double cx = kx.applyAsDouble(geo.nodeX(i));
+            double cx = kx.applyAsDouble(geo.drawX(i));
+            // A skewed crossing leans on the key map too.
+            double lean = Math.tan(Math.toRadians(geo.skewDeg(i))) * legY;
             gc.setStroke(theme.color("ink"));
-            gc.strokeLine(cx, midY - legY, cx, midY + legY);
+            gc.strokeLine(cx + lean, midY - legY, cx - lean, midY + legY);
             char los = StatsCollector.levelOfService(f.session.liveDelay(i));
             gc.setFill(theme.color(los <= 'C' ? "green" : los <= 'E' ? "amber" : "red"));
             gc.fillOval(cx - 3.5, midY - 3.5, 7, 7);
@@ -644,6 +691,18 @@ final class MapRenderer {
     // ------------------------------------------------------------------ night and sheet
 
     /** 0 in daylight, 1 in the middle of the night, with dusk and dawn ramps. */
+    /** Canvas centre and radius of an intersection's level-of-service badge, off its south-west corner. */
+    static double[] losBadge(Camera cam, MapGeometry geo, FlowSimulation sim, int i) {
+        boolean roundabout = sim.control(i) == FlowSimulation.Control.ROUNDABOUT;
+        double r = Math.max(10, 13 * Math.sqrt(Math.min(cam.zoom(), 2.5)));
+        double corner = MapGeometry.CORNER_RADIUS;
+        double ring = roundabout ? geo.roundaboutRadius(mainLanes(sim, i)) * 0.72 : 0;
+        double ly = Math.max(halfY(geo, sim, i) + corner, ring);
+        double cx = cam.sx(geo.warpX(geo.nodeX(i) - Math.max(geo.crossHalf(i) + corner, ring), ly)) - r;
+        double cy = cam.sy(ly) + r;
+        return new double[] {cx, cy, r};
+    }
+
     static double darkness(double hour) {
         if (hour >= 7 && hour <= 18) {
             return 0;
@@ -703,16 +762,15 @@ final class MapRenderer {
             gc.fillText("CONTRACT " + level.contract(), x + 7, y + 31.5);
             gc.fillText("SHEET 1 OF 1", x + 157, y + 31.5);
             gc.fillText("DRAWN: CHIEF HWY ENGR", x + 7, y + 50.5);
-            // Road lengths are drawn to scale; lane widths and vehicle symbols are exaggerated to read on a phone.
-            gc.fillText("LENGTHS TO SCALE", x + 157, y + 50.5);
+            // Roads, lanes and vehicles are all drawn to one scale (AASHTO / MUTCD dimensions).
+            gc.fillText("DRAWN TO SCALE", x + 157, y + 50.5);
         }
         // Legend, in the longest form that fits to the left of the title block.
-        long perSymbol = Math.round(VehicleVisualizer.VEHICLES_PER_SYMBOL);
         double room = (hasTitleBlock(w, h) ? w - TITLE_BLOCK_W - 16 : w) - 36;
         for (String legend : new String[] {
-                "1 SYMBOL = " + perSymbol + " VEHICLES   RED LINE = QUEUE   LETTER = LEVEL OF SERVICE",
-                "1 SYMBOL = " + perSymbol + " VEH   RED = QUEUE   LETTER = LOS",
-                "1 SYMBOL = " + perSymbol + " VEH"}) {
+                "EVERY VEHICLE SHOWN TO SCALE   RED LINE = QUEUE   LETTER = LEVEL OF SERVICE",
+                "VEHICLES TO SCALE   RED = QUEUE   LETTER = LOS",
+                "VEHICLES TO SCALE"}) {
             if (legend.length() * 9.5 * 0.62 <= room) {
                 gc.setFill(theme.color("paper", 0.88));
                 gc.fillRect(14, h - 28, legend.length() * 9.5 * 0.62 + 8, 16);

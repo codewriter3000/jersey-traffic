@@ -1,7 +1,7 @@
 # TODO
 
 Known gaps in the MVP, most important first within each group. Nothing here blocks playing
-Level 1 on the desktop.
+Contract 1 or Contract 2 on the desktop.
 
 ## Not verified
 
@@ -12,11 +12,15 @@ Level 1 on the desktop.
 - **`gluonfx:install` / `gluonfx:nativerun`.** The APK was installed with `adb install` instead.
 - **Release-signed APK / AAB.** Only the debug build was made. No keystore is configured.
 - **Windows and macOS packages.** `mvn -Pdesktop package` was run on Linux x86_64 only.
-- **Keyboard shortcuts** (`Space`, `P`, `1`, `2`, `4`, `T`) and **press-and-hold on the
+- **The crash scene by hand.** It was watched in screenshots from the scripted smoke test and
+  for about half a minute at 1x on the Android emulator, not played through by a person. The
+  moment of the collision itself lasts 2 to 3 traffic seconds (under half a second at 1x) and
+  was only seen in still frames.
+- **Keyboard shortcuts** (`Space`, `P`, `1`, `2`, `4`, `8`, `T`) and **press-and-hold on the
   steppers** are implemented but not covered by the UI smoke test, which fires button actions.
 - **Mouse-wheel zoom and drag-to-pan on the desktop** are implemented; only tap-to-select is
   asserted by the smoke test. (A swipe did pan the map on the Android emulator.)
-- **A full 28-minute session played by hand.** Whole weeks were played by the scripted smoke
+- **A full session played by hand** (56 minutes at 1x, 28 at 2x). Whole weeks were played by the scripted smoke
   test with fast-forward; real-time play was checked for a few seconds at 1x and 4x, and for
   about a minute at 4x on the emulator.
 
@@ -50,10 +54,19 @@ Level 1 on the desktop.
 - **Bike lanes are not offered.** The rule exists in `measures.properties`; the flow model has
   no bicycles, so it is switched off for Level 1.
 - **Favorability has no per-district breakdown.** One number covers both towns.
-- **No tutorial.** The briefing and the one-line hint under the time-space diagram are the only
-  teaching.
+- **The tour explains; it does not coach.** Contract 1's guided tour shows every control and
+  readout, but nothing watches play afterwards to point out a missed green wave or a cycle
+  that is too short. Contract 2 has no tour of its own: its crash scene and safety readout are
+  explained only by the briefing.
 - **No sound.**
-- **No save or pause-and-resume across launches.**
+- **No save or pause-and-resume across launches.** For the same reason Contract 2 is not
+  locked behind Contract 1: the briefing lets you pick either.
+- **Contract 2 has one good answer and one fair one.** A roundabout at Hollow Brook renews
+  (favorability 63-69, 4.1 crashes a year); realignment plus the safety upgrade just renews
+  (58-64, 6.2). Each alone fails the crash limit. Signal retiming barely matters there, so the
+  contract does not use the skills Contract 1 taught.
+- **Only two contracts.** `levels/contracts.properties` lists them; a third needs only a new
+  properties file.
 
 ## Simulation
 
@@ -61,30 +74,86 @@ Level 1 on the desktop.
   good offsets on the longer segments.
 - **Jughandle traffic is simplified:** it joins the cross-street queue at once, with no ramp
   storage or ramp travel time.
+- **Left turns on the undivided road (Contract 2) are a capacity factor,** not gap acceptance:
+  an approach loses capacity in proportion to its left-turn share (one left-turner counts as
+  4 through cars) whatever the oncoming flow is. No left-turn lanes or protected phases.
+- **The crash scene's flow is two fixed factors** (`scene.passFactor`, `scene.crossFactor`),
+  set to match what the picture manages. Traffic does not divert to other routes or leave
+  early, and the queue's effect on drivers' patience is only what congestion already costs.
 - **Roundabout capacity uses one smoothed conflicting flow per entry**, not per-lane gap
   acceptance.
 - **Induced demand reacts to capacity only**, not to measured travel time, and only on the two
   arterial directions.
 - **Widening adds a lane at one intersection's approaches**, not along a segment.
+- **Crashes are dramatized.** Crash events happen 20 times as often as the predicted yearly
+  rate (`events.compression` in `safety.properties`), so a few happen in a week. The predicted
+  rate on the HUD and in the renewal terms is the real model; the events are not.
+- **The crash model covers one kind of site.** One HSM-style SPF for a four-leg signalized
+  intersection, with crash modification factors for skew, roundabout, safety upgrade and
+  cameras. No segment crashes, no pedestrian crashes, no severity levels beyond "injury".
+- **Skew does not reduce capacity.** A skewed crossing is longer to clear in real life; here
+  it only raises the crash rate.
 
 ## Presentation
 
 - **All art is placeholder** (ASSETS.md). The stamps say PLACEHOLDER ART on them.
-- **Vehicle symbols are approximate.** Each stands for 3 vehicles, so the drawn count can lag the
-  model by up to 25 %. Very long queues beyond the drawn approach are summarized by an overflow
+- **The drawn traffic is approximate.** Every vehicle is drawn, but cars may run up to 3 vehicles
+  per lane ahead of the model's discharge count, so the drawn total can exceed the model's by up
+  to about 40 % for a moment. Very long queues beyond the drawn approach are summarized by an overflow
   figure at the map edge.
-- **Roundabout traffic can briefly overlap.** Signalized intersections showed no overlapping
-  symbols in a sweep of 36 one-hour runs; at roundabouts there were about 40 symbol-pair ticks
-  (a car entering from the outer lane meeting a circulating car for a second or two), plus a
-  few seconds of overlap at the moment an intersection is converted, when cars caught inside the
-  new circle drive out. The circle has one circulating lane and no lane discipline.
+- **Cars can briefly overlap in a few places.** A sweep of 12 one-hour runs per layout found no
+  overlapping cars at signals and jughandles. At the two-lane roundabout there were about 35
+  car-pair ticks in 64,000 entries: an entering car meets a circulating car that braked hard
+  for another car cutting in. At an intersection widened to 3 lanes there were about 10, where
+  the extra lane merges into 2 inside the intersection: there is no lane-drop taper beyond it
+  yet. There is also a few seconds of overlap at the moment an intersection is converted, when
+  cars caught inside the new circle drive out.
+- **Some road details are left out.** No right-turn lanes or lane-use arrows on the state
+  route, no sidewalks, no curb ramps, no signal mast arms, and no MUTCD signs besides STOP. A
+  roundabout's splitter islands follow the cross street's left-turn widening, so they are
+  longer than usual (about 65 m). STOP signs and signal heads are drawn larger than life.
+- **Skewed legs are stretched.** The drawing tilts the cross street by stretching it along
+  its length (1.31 times at 40 degrees) so lanes keep their true width. Cars on a tilted leg
+  therefore look a little faster and further apart than on a square one.
+- **Realignment makes the drawing jump.** When the work order completes, the crossing snaps
+  from 40 degrees to square; there is no animation. The camera's pan limits are not
+  recalculated after the change.
+- **A skewed crossing has one overlap.** A sweep of 12 one-hour runs found one car-pair tick
+  of overlap, during a lane change on the tilted north leg.
+- **Crash labels can cover other labels** on a phone screen, for example the street name.
+- **Only the demonstration crash gets police and a tow truck.** Later crashes from the crash
+  model are still the two-car sketch with a label, and block a lane by a flat factor.
+- **The demonstration crash is staged with what traffic there is.** With the shipped timings,
+  two cars already on the road collided in all 13 seeds tried. If the player retimes Hollow
+  Brook's signal in the first hour the traffic differs, and a fallback may be used instead:
+  the hitting car is put on the road a few seconds upstream, or, if the green runs out, the
+  wrecks appear in place without a collision. The fallbacks are in the code but no test
+  forces them.
+- **The crash scene is drawn for a four-lane state route under a signal.** That always holds
+  in Contract 2's first hour (nothing can be built that fast). A level that scheduled a
+  scene elsewhere would get the model's timetable and backup but no wrecks, police or tow
+  truck in the picture.
+- **Emergency vehicles keep the game's two time scales.** Like every vehicle they move in
+  traffic seconds while the clock runs 20 times faster, so the police cars are in sight on
+  the side street for most of the "10 minutes" and take about 9 of them to drive it.
+- **The camera move to the crash cannot be switched off,** and it does not zoom back out
+  afterwards.
 - **No right turn on red.** Cars wait for green to turn right.
-- **Small phone screens are tight.** In portrait the map opens zoomed out far enough to show the
-  cross street, so car symbols are about 5 px until you zoom in.
-- **The map repaints fully at 10 fps.** Fine on the desktop and the emulator; unmeasured on a
-  low-end phone. If needed, cache the static layer (paper, grid, roads) in an off-screen image.
-- **The dark theme is derived automatically.** Only `night` has a hand-picked dark value; the
-  others may deserve tuning once final art exists.
+- **Pedestrian signals are scenery.** They count down correctly for the signal timing, but
+  there are no pedestrians, no push buttons and no pedestrian phase in the model.
+- **Signal hardware is generic.** Every signal gets the same mast-arm layout and the cabinet
+  on the same corner. There are no span-wire signals, no regulatory signs on the arms (NO LEFT
+  TURN at the jughandle intersections, LEFT TURN YIELD ON GREEN on Route 74), and no
+  near-side heads.
+- **Small phone screens are tight.** In portrait the map opens about 400 m across, so a car is
+  about 8 px long until you zoom in.
+- **The map repaints fully at the display rate while the game runs** (about 60 fps; 10 when
+  paused). Measured on the desktop under Xvfb (62 fps); not measured on the Android emulator or
+  any phone, where it costs battery and heat. If a phone cannot keep up, the sim is unaffected
+  (it runs on its own clock) and only the frame rate drops. Fixes if needed: cache the static
+  layer (paper, grid, roads) in an off-screen image, or cap the repaint rate on mobile.
+- **The dark theme is derived automatically.** Only `night` and the pavement-marking paints have
+  hand-picked dark values; the others may deserve tuning once final art exists.
 - **Text is English only and upper-case by convention;** strings are in the Java sources, not a
   resource bundle.
 - **No accessibility pass** beyond contrast checks: no screen-reader labels, and level of

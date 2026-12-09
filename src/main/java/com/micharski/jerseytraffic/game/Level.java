@@ -15,8 +15,19 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A playable scenario: the corridor, the districts it crosses, the money and the pass mark.
- * Loaded from {@code levels/<id>.properties}; nothing about a level is hard-coded.
+ * A playable scenario (a contract): the corridor, the districts it crosses, the money and the
+ * terms for renewal. Loaded from {@code levels/<id>.properties}; nothing about a level is
+ * hard-coded. {@code levels/contracts.properties} lists them in order.
+ *
+ * @param number             contract number shown to the player (1, 2, ...)
+ * @param next               id of the contract offered on renewal, or "" for the last one
+ * @param safetyModel        crashes are modelled and happen during play
+ * @param safetyCalibration  HSM local calibration factor for predicted crashes
+ * @param weights            the level's own favorability weights, or null for the defaults
+ * @param crashSite          intersection whose predicted crashes are a renewal term, or -1
+ * @param maxCrashesPerYear  the most predicted crashes a year at {@code crashSite} for renewal
+ * @param incidentSite       intersection where a scripted crash scene plays out early on, or -1
+ * @param incidentWithinMinutes  the scripted crash happens within this many clock minutes of the start
  */
 public record Level(
         String id,
@@ -35,10 +46,24 @@ public record Level(
         List<District> districts,
         List<String> intersectionDistrictIds,
         List<String> intersectionLongNames,
-        CorridorSpec corridor) {
+        CorridorSpec corridor,
+        int number,
+        String next,
+        boolean safetyModel,
+        double safetyCalibration,
+        Favorability.Weights weights,
+        int crashSite,
+        double maxCrashesPerYear,
+        int incidentSite,
+        double incidentWithinMinutes) {
 
     public static Level load(String id) {
         return from(Props.load("levels/" + id + ".properties"));
+    }
+
+    /** Ids of every contract, in the order they are offered. */
+    public static List<String> catalog() {
+        return Props.load("levels/contracts.properties").list("contracts");
     }
 
     public static Level from(Props p) {
@@ -85,7 +110,8 @@ public record Level(
                     p.number(k + "share.crossToEast"),
                     p.number(k + "share.crossToWest"),
                     p.numbers(k + "cross.northbound"),
-                    p.numbers(k + "cross.southbound")));
+                    p.numbers(k + "cross.southbound"),
+                    p.number(k + "skewDeg", 0)));
             String districtId = p.string(k + "district");
             if (districts.stream().noneMatch(d -> d.id().equals(districtId))) {
                 throw new IllegalStateException(p.source() + ": unknown district '" + districtId + "'");
@@ -103,7 +129,27 @@ public record Level(
                 specs,
                 curves,
                 p.numbers("demand.eastbound"),
-                p.numbers("demand.westbound"));
+                p.numbers("demand.westbound"),
+                p.bool("route.divided", true),
+                p.bool("route.jughandles", true));
+
+        Favorability.Weights weights = null;
+        if (p.has("favorability.weight.congestion")) {
+            weights = new Favorability.Weights(
+                    p.number("favorability.weight.congestion"),
+                    p.number("favorability.weight.spend"),
+                    p.number("favorability.weight.demographics"),
+                    p.number("favorability.weight.tickets"),
+                    p.number("favorability.weight.safety", 0));
+        }
+        int crashSite = p.integer("renewal.crashSite", 0) - 1;
+        if (crashSite >= count) {
+            throw new IllegalStateException(p.source() + ": renewal.crashSite is not an intersection");
+        }
+        int incidentSite = p.integer("incident.site", 0) - 1;
+        if (incidentSite >= count) {
+            throw new IllegalStateException(p.source() + ": incident.site is not an intersection");
+        }
 
         return new Level(
                 p.string("id"),
@@ -122,7 +168,21 @@ public record Level(
                 List.copyOf(districts),
                 List.copyOf(districtIds),
                 List.copyOf(longNames),
-                corridor);
+                corridor,
+                p.integer("number", 1),
+                p.string("next", ""),
+                p.bool("safety.enabled", false),
+                p.number("safety.calibration", 1.0),
+                weights,
+                crashSite,
+                p.number("renewal.maxCrashesPerYear", Double.MAX_VALUE),
+                incidentSite,
+                p.number("incident.withinMinutes", 60));
+    }
+
+    /** "CONTRACT 2  DOT-74-1188" */
+    public String contractLabel() {
+        return "CONTRACT " + number + "  " + contract;
     }
 
     public District districtOf(int intersection) {

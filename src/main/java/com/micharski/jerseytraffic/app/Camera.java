@@ -20,6 +20,7 @@ final class Camera {
     private double homeHeight;
     private double glideX = Double.NaN;
     private double glideY;
+    private double glideZoom = Double.NaN;
     /** Canvas pixels at the top and bottom that overlays cover; the map is framed between them. */
     private double insetTop;
     private double insetBottom;
@@ -87,15 +88,63 @@ final class Camera {
     }
 
     private double maxZoom() {
-        return Math.max(fitZoom * 6, 3.0);
+        // Close enough to read the pavement markings round a single car.
+        return Math.max(fitZoom * 6, 10.0);
     }
 
     /** Starts a smooth pan to a point; {@link #step} moves the view a little each frame. */
     void glideTo(double worldX, double worldY) {
         glideX = worldX;
         glideY = worldY;
+        glideZoom = Double.NaN;
         userMoved = true;
         fitted = false;
+    }
+
+    /**
+     * Starts a smooth pan to a point that also closes in until about {@code span} world units
+     * show across the view. It never zooms out: a view already closer keeps its zoom.
+     */
+    void glideTo(double worldX, double worldY, double span) {
+        glideTo(worldX, worldY);
+        double want = Math.min(maxZoom(), viewWidth / span);
+        glideZoom = want > zoom ? want : Double.NaN;
+    }
+
+    /**
+     * Glides to a point and to the zoom that shows about {@code span} world units across,
+     * closer or further out than now.
+     */
+    void glideToSpan(double worldX, double worldY, double span) {
+        glideTo(worldX, worldY);
+        glideZoom = Math.max(fitZoom * 0.9, Math.min(maxZoom(), viewWidth / span));
+    }
+
+    /** Where the view is: enough to put it back exactly. */
+    record View(double centerX, double centerY, double zoom, boolean userMoved, boolean fitted) {
+    }
+
+    View view() {
+        return new View(centerX, centerY, zoom, userMoved, fitted);
+    }
+
+    /** Puts the view back where it was, at once. */
+    void restore(View v) {
+        centerX = v.centerX();
+        centerY = v.centerY();
+        zoom = v.zoom();
+        userMoved = v.userMoved();
+        fitted = v.fitted();
+        glideX = Double.NaN;
+        glideZoom = Double.NaN;
+        if (fitted) {
+            fit();
+        } else if (!userMoved) {
+            // Never moved from the opening view: open it again for the window as it is now.
+            home();
+        } else {
+            clamp();
+        }
     }
 
     /** Advances a glide. Returns true if the view moved. */
@@ -103,13 +152,20 @@ final class Camera {
         if (Double.isNaN(glideX)) {
             return false;
         }
+        double k = 1 - Math.exp(-dtSeconds * 9);
+        if (!Double.isNaN(glideZoom)) {
+            zoom += (glideZoom - zoom) * k;
+            if (Math.abs(glideZoom - zoom) < 0.004 * zoom) {
+                zoom = glideZoom;
+                glideZoom = Double.NaN;
+            }
+        }
         // Aim for the nearest view that stays on the sheet, so the glide always ends.
         double tx = clampX(glideX);
         double ty = clampY(glideY);
-        double k = 1 - Math.exp(-dtSeconds * 9);
         centerX += (tx - centerX) * k;
         centerY += (ty - centerY) * k;
-        if (Math.abs(tx - centerX) * zoom < 0.5 && Math.abs(ty - centerY) * zoom < 0.5) {
+        if (Double.isNaN(glideZoom) && Math.abs(tx - centerX) * zoom < 0.5 && Math.abs(ty - centerY) * zoom < 0.5) {
             centerX = tx;
             centerY = ty;
             glideX = Double.NaN;
@@ -196,6 +252,7 @@ final class Camera {
         double wx = wx(screenX);
         double wy = wy(screenY);
         zoom = Math.max(fitZoom * 0.9, Math.min(maxZoom(), zoom * factor));
+        glideZoom = Double.NaN;
         centerX = wx - (screenX - viewWidth / 2) / zoom;
         centerY = wy - (screenY - bandMiddle()) / zoom;
         userMoved = true;

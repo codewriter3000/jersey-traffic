@@ -23,7 +23,7 @@ import java.util.Map;
  * Entry point. Owns the window, the theme, the frame loop and the three screens
  * (briefing, play, report card).
  *
- * <p>Options: {@code --theme=dark}, {@code --size=WIDTHxHEIGHT}, {@code --level=level1},
+ * <p>Options: {@code --theme=dark}, {@code --size=WIDTHxHEIGHT}, {@code --level=level1} (or level2),
  * {@code --skip-briefing} (open straight into play), {@code --insets=TOP,BOTTOM} (padding kept
  * clear for system bars; defaults to {@value #MOBILE_INSETS} on a phone and none on desktop).
  */
@@ -79,7 +79,9 @@ public class JerseyTrafficApp extends Application {
         Scene scene = new Scene(root, width, height);
         theme.install(root);
         scene.setOnKeyPressed(e -> {
-            if (e.getCode() == KeyCode.T) {
+            if (current instanceof PlayScreen p && p.tour().key(e.getCode())) {
+                e.consume();
+            } else if (e.getCode() == KeyCode.T) {
                 toggleTheme();
             } else if (current instanceof PlayScreen p) {
                 if (e.getCode() == KeyCode.SPACE || e.getCode() == KeyCode.P) {
@@ -90,6 +92,8 @@ public class JerseyTrafficApp extends Application {
                     p.setSpeed(PlaySpeed.X2);
                 } else if (e.getCode() == KeyCode.DIGIT4) {
                     p.setSpeed(PlaySpeed.X4);
+                } else if (e.getCode() == KeyCode.F) {
+                    p.fastForward();
                 }
             }
         });
@@ -159,15 +163,33 @@ public class JerseyTrafficApp extends Application {
         show(new BriefingScreen(this, level, config.sim().secondsPerClockHour()));
     }
 
+    /** Switches to another contract and shows its briefing. */
+    void openContract(String id) {
+        if (!id.equals(level.id())) {
+            level = Level.load(id);
+            attempt = 0;
+        }
+        showBriefing();
+    }
+
     /** Starts (or retries) the level. Each attempt gets the next seed, so retries are not identical. */
     void startLevel() {
+        startLevel(false);
+    }
+
+    /** Starts the level, opening with the guided tour if asked and the contract has one. */
+    void startLevel(boolean tour) {
         GameSession session = GameSession.start(level, config, level.seed() + attempt);
         attempt++;
-        show(new PlayScreen(this, session));
+        PlayScreen play = new PlayScreen(this, session);
+        show(play);
+        if (tour) {
+            play.startTour();
+        }
     }
 
     void showReport(GameSession session) {
-        show(new ReportScreen(this, level, session.report(), config.favorability()));
+        show(new ReportScreen(this, level, session.report()));
     }
 
     public static void main(String[] args) {

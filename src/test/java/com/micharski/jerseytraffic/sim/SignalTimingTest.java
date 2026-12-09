@@ -146,4 +146,50 @@ class SignalTimingTest {
         assertEquals(28, SignalTiming.progressionOffset(0, 28, 60));
         assertEquals(22, SignalTiming.progressionOffset(50, 32, 60));
     }
+
+    @Test
+    void pedestriansWalkWithTheParallelGreenAndHaveTimeToFinishCrossing() {
+        SignalPlan plan = new SignalPlan(80, 0.5, 0);
+        int mainGreen = SignalTiming.mainGreenSeconds(plan, cfg);
+        int end = mainGreen + cfg.yellowSeconds();
+        double crossing = 12.0;                       // m, curb to curb
+        int clearance = (int) Math.ceil(crossing / SignalTiming.WALK_SPEED_MPS);
+        int walks = 0;
+        int flashes = 0;
+        for (long t = 0; t < plan.cycleSeconds(); t++) {
+            SignalTiming.PedSignal p = SignalTiming.pedSignal(plan, cfg, t, true, crossing);
+            Phase phase = SignalTiming.phaseAt(plan, cfg, t);
+            switch (p.walk()) {
+                case WALK -> {
+                    walks++;
+                    assertEquals(Phase.MAIN_GREEN, phase, "WALK only during the parallel green");
+                    assertEquals(0, p.countdown());
+                }
+                case FLASHING_DONT_WALK -> {
+                    flashes++;
+                    assertEquals(end - t, p.countdown(), "counts down to the end of the yellow");
+                    assertTrue(phase == Phase.MAIN_GREEN || phase == Phase.MAIN_YELLOW);
+                }
+                case DONT_WALK -> assertTrue(t >= end || walks == 0);
+            }
+        }
+        assertEquals(end - clearance, walks, "WALK until there is just time to cross at 3.5 ft/s");
+        assertEquals(clearance, flashes);
+    }
+
+    @Test
+    void aLongCrossingStillGetsTheShortestWalk() {
+        SignalPlan plan = new SignalPlan(60, 0.7, 0);
+        int crossGreen = SignalTiming.crossGreenSeconds(plan, cfg);
+        int start = plan.mainPhaseSeconds();
+        double crossing = 40.0;                       // longer than the green allows
+        for (int k = 0; k < SignalTiming.MIN_WALK_SECONDS; k++) {
+            assertEquals(SignalTiming.Walk.WALK, SignalTiming.pedSignal(plan, cfg, start + k, false, crossing).walk());
+        }
+        assertEquals(SignalTiming.Walk.FLASHING_DONT_WALK,
+                SignalTiming.pedSignal(plan, cfg, start + SignalTiming.MIN_WALK_SECONDS, false, crossing).walk());
+        assertEquals(SignalTiming.Walk.DONT_WALK, SignalTiming.pedSignal(plan, cfg, 0, false, crossing).walk(),
+                "the crosswalk over the main street is closed during the main green");
+        assertTrue(crossGreen > SignalTiming.MIN_WALK_SECONDS);
+    }
 }

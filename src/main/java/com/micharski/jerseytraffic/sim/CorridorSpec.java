@@ -17,6 +17,11 @@ import java.util.Map;
  * @param curves           one demand curve per day period
  * @param eastboundVph     arterial demand entering at the west end, one value per {@link DayPeriod}
  * @param westboundVph     arterial demand entering at the east end, one value per {@link DayPeriod}
+ * @param divided          true if the state route has a median barrier between its two directions;
+ *                         false for an undivided road with a double yellow centre line
+ * @param jughandles       true if left turns off the state route at a signal are made by jughandle;
+ *                         false if they are made at the intersection, from the inside lane, across
+ *                         oncoming traffic
  */
 public record CorridorSpec(
         String routeName,
@@ -27,7 +32,17 @@ public record CorridorSpec(
         List<IntersectionSpec> intersections,
         Map<DayPeriod, Curve> curves,
         double[] eastboundVph,
-        double[] westboundVph) {
+        double[] westboundVph,
+        boolean divided,
+        boolean jughandles) {
+
+    /** A divided state route with jughandles, the New Jersey standard. */
+    public CorridorSpec(String routeName, double freeSpeedMps, double entryLengthM, double crossLengthM,
+                        double[] segmentLengthsM, List<IntersectionSpec> intersections,
+                        Map<DayPeriod, Curve> curves, double[] eastboundVph, double[] westboundVph) {
+        this(routeName, freeSpeedMps, entryLengthM, crossLengthM, segmentLengthsM, intersections, curves,
+                eastboundVph, westboundVph, true, true);
+    }
 
     public CorridorSpec {
         if (intersections.size() < 2) {
@@ -95,12 +110,15 @@ public record CorridorSpec(
      * @param crossLanes      lanes on each cross-street approach
      * @param defaultPlan     signal timing at the start of the level
      * @param rightShare      share of arterial arrivals turning right onto the cross street
-     * @param jughandleShare  share of arterial arrivals turning left via the jughandle; they leave the
-     *                        mainline before the stop line and cross with the side-street phase
+     * @param jughandleShare  share of arterial arrivals turning left. With jughandles they leave the
+     *                        mainline before the stop line and cross with the side-street phase;
+     *                        without, they turn at the intersection
      * @param crossToEastShare share of cross-street discharge turning onto the eastbound route
      * @param crossToWestShare share of cross-street discharge turning onto the westbound route
      * @param northboundVph   cross-street demand heading north, one value per {@link DayPeriod}
      * @param southboundVph   cross-street demand heading south, one value per {@link DayPeriod}
+     * @param skewDeg         how far the cross street is from square to the route, degrees (0 = a
+     *                        right-angle crossing; 40 = the streets meet at 50 degrees)
      */
     public record IntersectionSpec(
             String name,
@@ -112,9 +130,21 @@ public record CorridorSpec(
             double crossToEastShare,
             double crossToWestShare,
             double[] northboundVph,
-            double[] southboundVph) {
+            double[] southboundVph,
+            double skewDeg) {
+
+        /** A square crossing. */
+        public IntersectionSpec(String name, int mainLanes, int crossLanes, SignalPlan defaultPlan,
+                                double rightShare, double jughandleShare, double crossToEastShare,
+                                double crossToWestShare, double[] northboundVph, double[] southboundVph) {
+            this(name, mainLanes, crossLanes, defaultPlan, rightShare, jughandleShare, crossToEastShare,
+                    crossToWestShare, northboundVph, southboundVph, 0);
+        }
 
         public IntersectionSpec {
+            if (skewDeg < 0 || skewDeg > 50) {
+                throw new IllegalArgumentException("skew must be 0 to 50 degrees");
+            }
             if (mainLanes < 1 || crossLanes < 1) {
                 throw new IllegalArgumentException("lanes must be at least 1");
             }

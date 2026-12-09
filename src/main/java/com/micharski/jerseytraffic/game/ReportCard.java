@@ -10,8 +10,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * End-of-level summary: the verdict, the favorability score it was stamped on, and the
- * before/after figures behind it. "Before" is the baseline day; "after" is the final 24 hours.
+ * End-of-level summary: whether the contract was renewed, the favorability score and other
+ * renewal terms behind that, and the before/after figures. "Before" is the baseline day;
+ * "after" is the final 24 hours. Crash figures are predicted crashes a year at the level's crash
+ * site (the whole corridor when it has none), at the start and at the close.
+ *
+ * @param verdict PASS when the contract is renewed
  */
 public record ReportCard(
         WinCheck.Verdict verdict,
@@ -30,7 +34,14 @@ public record ReportCard(
         double expenses,
         double revenue,
         double ticketsIssued,
-        List<Revision> revisions) {
+        List<Revision> revisions,
+        Renewal renewal,
+        Favorability.Config weights,
+        boolean safetyModel,
+        double crashesBefore,
+        double crashesAfter,
+        int crashCount,
+        int injuryCrashes) {
 
     static ReportCard build(GameSession s) {
         CongestionMetric metric = s.config().congestion();
@@ -38,8 +49,19 @@ public record ReportCard(
         List<Bucket> after = s.trailingDayHistory();
         Bucket.Aggregate b = Bucket.Aggregate.of(before);
         Bucket.Aggregate a = Bucket.Aggregate.of(after);
+        Renewal renewal = s.renewal();
+        int site = s.level().crashSite();
+        double crashesBefore = 0;
+        double crashesAfter = 0;
+        for (int i = 0; i < s.level().intersectionCount(); i++) {
+            if (site < 0 || site == i) {
+                crashesBefore += s.startCrashes(i);
+                crashesAfter += s.predictedCrashes(i);
+            }
+        }
+        int injuries = (int) s.crashes().stream().filter(Safety.Crash::injury).count();
         return new ReportCard(
-                WinCheck.evaluate(s.favorability(), s.level().passFavorability()),
+                renewal.renewed() ? WinCheck.Verdict.PASS : WinCheck.Verdict.FAIL,
                 WinCheck.displayed(s.favorability()),
                 (int) Math.round(s.level().passFavorability()),
                 s.scores(),
@@ -55,7 +77,14 @@ public record ReportCard(
                 s.ledger().expenses(),
                 s.ledger().revenue(),
                 s.ticketsIssued(),
-                List.copyOf(s.revisions()));
+                List.copyOf(s.revisions()),
+                renewal,
+                s.favorabilityConfig(),
+                s.level().safetyModel(),
+                crashesBefore,
+                crashesAfter,
+                s.crashes().size(),
+                injuries);
     }
 
     private static Map<DayPeriod, Double> delayByPeriod(List<Bucket> buckets) {
@@ -72,6 +101,7 @@ public record ReportCard(
         return out;
     }
 
+    /** True when the contract was renewed. */
     public boolean passed() {
         return verdict == WinCheck.Verdict.PASS;
     }

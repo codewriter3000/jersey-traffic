@@ -25,7 +25,19 @@ public record SimConfig(
         double inducedElasticity,
         double inducedLagClockHours,
         double inducedMinMultiplier,
-        double inducedMaxMultiplier) {
+        double inducedMaxMultiplier,
+        double permittedLeftEquivalent,
+        int sceneGreenLeadSeconds,
+        double scenePoliceAfterMinutes,
+        double sceneTowAfterMinutes,
+        double sceneLoadMinutes,
+        int sceneHoldLeadSeconds,
+        int sceneReopenSeconds,
+        double scenePassFactor,
+        double sceneCrossFactor,
+        int scenePoliceCycleSeconds,
+        double scenePoliceMainSplit,
+        int sceneNoticeSeconds) {
 
     public static final String RESOURCE = "config/sim.properties";
 
@@ -56,7 +68,19 @@ public record SimConfig(
                 p.number("induced.elasticity"),
                 p.number("induced.lagClockHours"),
                 p.number("induced.minMultiplier"),
-                p.number("induced.maxMultiplier"));
+                p.number("induced.maxMultiplier"),
+                p.number("signal.permittedLeftEquivalent"),
+                p.integer("scene.greenLeadSeconds"),
+                p.number("scene.policeAfterMinutes"),
+                p.number("scene.towAfterMinutes"),
+                p.number("scene.loadMinutes"),
+                p.integer("scene.holdLeadSeconds"),
+                p.integer("scene.reopenSeconds"),
+                p.number("scene.passFactor"),
+                p.number("scene.crossFactor"),
+                p.integer("scene.policeCycleSeconds"),
+                p.number("scene.policeMainSplit"),
+                p.integer("scene.noticeSeconds"));
     }
 
     /** Lost time after each phase, seconds. */
@@ -66,6 +90,11 @@ public record SimConfig(
 
     public double saturationFlowVpsPerLane() {
         return saturationFlowVphPerLane / 3600.0;
+    }
+
+    /** Traffic seconds (ticks) in a number of clock minutes. */
+    public long ticksForClockMinutes(double minutes) {
+        return Math.round(minutes * secondsPerClockHour / 60.0);
     }
 
     public int ticksPerDay() {

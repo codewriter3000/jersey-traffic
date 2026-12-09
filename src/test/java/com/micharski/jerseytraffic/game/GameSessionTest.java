@@ -227,7 +227,7 @@ class GameSessionTest {
     void ticketRevenueCanBeSwitchedOffInConfig() {
         GameConfig noTickets = new GameConfig(config.sim(), config.congestion(), config.risk(),
                 Favorability.Config.from(com.micharski.jerseytraffic.util.Props.load(Favorability.RESOURCE)
-                        .with("tickets.enabled", "false")));
+                        .with("tickets.enabled", "false")), config.safety());
         GameSession s = GameSession.start(level, noTickets, 1);
         s.apply(new Build(MeasureType.PHOTO_ENFORCEMENT, COMMONS));
         s.run(clockHours(24));

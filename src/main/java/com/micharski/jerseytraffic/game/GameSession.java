@@ -10,6 +10,7 @@ import com.micharski.jerseytraffic.sim.Bucket;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
 import com.micharski.jerseytraffic.sim.Rng;
 import com.micharski.jerseytraffic.sim.SignalPlan;
+import com.micharski.jerseytraffic.sim.Scene;
 import com.micharski.jerseytraffic.sim.SimClock;
 import com.micharski.jerseytraffic.sim.StatsCollector;
 
@@ -50,6 +51,10 @@ public final class GameSession {
         boolean roundabout;
         boolean widened;
         boolean cameras;
+        boolean realigned;
+        boolean upgraded;
+        /** A crash scene is slowing discharge here. */
+        boolean crashBlocked;
         MeasureType underConstruction;
         long completionTick;
         double pendingOverrun;
@@ -61,6 +66,18 @@ public final class GameSession {
 
     private final Level level;
     private final GameConfig config;
+    /** Favorability tunables with the level's own weights applied. */
+    private final Favorability.Config favorabilityConfig;
+    private final Safety.Config safety;
+    /** Predicted crashes a year at each intersection if it were square, signalized and bare. */
+    private final double[] baseCrashes;
+    /** Predicted crashes a year at each intersection when play began. */
+    private final double[] startCrashes;
+    private final Rng[] crashRolls;
+    private final Rng[] crashDetails;
+    private final List<Safety.Crash> crashes = new ArrayList<>();
+    /** Stages of the scripted crash scene logged so far: crash, police, tow truck, cleared. */
+    private int sceneLogged;
     private final Extensions extensions;
     private final long seed;
     private final FlowSimulation sim;
@@ -90,10 +107,14 @@ public final class GameSession {
     private double target;
     private boolean finished;
     private ReportCard report;
+    private Renewal renewal;
 
     public GameSession(Level level, GameConfig config, long seed, Extensions extensions) {
         this.level = level;
         this.config = config;
+        this.favorabilityConfig = level.weights() == null ? config.favorability()
+                : config.favorability().withWeights(level.weights());
+        this.safety = config.safety();
         this.extensions = extensions;
         this.seed = seed;
         this.sim = new FlowSimulation(config.sim(), level.corridor(), level.startHour(), seed);
@@ -105,16 +126,34 @@ public final class GameSession {
         }
         this.warmupTicks = config.sim().ticksPerDay();
         this.durationTicks = clock.ticksForClockHours(level.durationClockHours());
-        this.inertiaTicks = config.favorability().inertiaClockHours() * config.sim().secondsPerClockHour();
+        this.inertiaTicks = favorabilityConfig.inertiaClockHours() * config.sim().secondsPerClockHour();
         int bucketTicks = config.sim().statsBucketSeconds();
         this.congestionWindowBuckets = Math.max(1, (int) Math.round(
-                config.favorability().congestionWindowClockHours() * config.sim().secondsPerClockHour() / bucketTicks));
+                favorabilityConfig.congestionWindowClockHours() * config.sim().secondsPerClockHour() / bucketTicks));
         this.ticketWindowBuckets = Math.max(1, (int) Math.round(
-                config.favorability().ticketWindowClockHours() * config.sim().secondsPerClockHour() / bucketTicks));
+                favorabilityConfig.ticketWindowClockHours() * config.sim().secondsPerClockHour() / bucketTicks));
+
+        int n = level.intersectionCount();
+        this.baseCrashes = new double[n];
+        this.startCrashes = new double[n];
+        this.crashRolls = new Rng[n];
+        this.crashDetails = new Rng[n];
+        double major = Safety.aadtMajor(level.corridor());
+        for (int i = 0; i < n; i++) {
+            baseCrashes[i] = level.safetyCalibration()
+                    * Safety.baseCrashesPerYear(safety, major, Safety.aadtMinor(level.corridor(), i));
+            startCrashes[i] = predictedCrashes(i);
+            crashRolls[i] = Rng.stream(seed, "crash:" + i);
+            crashDetails[i] = Rng.stream(seed, "crash-detail:" + i);
+        }
 
         this.dayCompression = 3600.0 / config.sim().secondsPerClockHour();
 
         sim.run(warmupTicks);
+        if (level.incidentSite() >= 0) {
+            sim.scheduleScene(level.incidentSite(),
+                    sim.now() + config.sim().ticksForClockMinutes(level.incidentWithinMinutes()));
+        }
         this.baselineBuckets = sim.stats().history().size();
         this.bucketsSeen = baselineBuckets;
         this.favorability = level.startFavorability();
@@ -135,6 +174,10 @@ public final class GameSession {
         sim.tick();
         sessionTick++;
         processSites();
+        processScene();
+        if (level.safetyModel()) {
+            processCrashes();
+        }
         int buckets = sim.stats().history().size();
         if (buckets > bucketsSeen) {
             bucketsSeen = buckets;
@@ -173,14 +216,22 @@ public final class GameSession {
             if (s.underConstruction != null && sessionTick >= s.completionTick) {
                 MeasureType done = s.underConstruction;
                 s.underConstruction = null;
-                sim.setCapacityFactor(i, 1.0);
+                updateCapacity(i);
                 if (done == MeasureType.ROUNDABOUT) {
                     s.roundabout = true;
                     s.cameras = false;
+                    s.upgraded = false;
+                    // The approaches are rebuilt to meet the circle head-on, so any skew goes too.
+                    sim.setSkewDeg(i, 0);
                     sim.setControl(i, FlowSimulation.Control.ROUNDABOUT);
                 } else if (done == MeasureType.ROAD_WIDENING) {
                     s.widened = true;
                     sim.setMainLanes(i, level.corridor().intersections().get(i).mainLanes() + 1);
+                } else if (done == MeasureType.REALIGNMENT) {
+                    s.realigned = true;
+                    sim.setSkewDeg(i, 0);
+                } else if (done == MeasureType.SAFETY_UPGRADE) {
+                    s.upgraded = true;
                 }
                 log(Revision.Kind.COMPLETION, done.label() + " OPENED AT " + siteName(i), 0);
                 if (s.pendingOverrun > 0) {
@@ -194,8 +245,81 @@ public final class GameSession {
         }
     }
 
+    /**
+     * The scripted crash scene: records the crash when it happens and logs each stage. The
+     * traffic model runs the scene itself (lanes blocked, officers, the hold for the tow truck).
+     */
+    private void processScene() {
+        Scene sc = sim.scene();
+        if (sc == null || !sc.live()) {
+            return;
+        }
+        long t = sim.now() - 1;                      // the tick just simulated
+        int i = sc.intersection();
+        if (sceneLogged == 0 && t >= sc.crashTick()) {
+            sceneLogged = 1;
+            crashes.add(new Safety.Crash(i, sessionTick, Safety.CrashType.LEFT_TURN, false,
+                    sessionTick + sc.clearTick() - sc.crashTick()));
+            sites[i].crashBlocked = true;
+            log(Revision.Kind.CRASH, "CRASH AT " + siteName(i) + ": LEFT TURN ACROSS ONCOMING TRAFFIC, "
+                    + "PROPERTY DAMAGE ONLY. BOTH INSIDE LANES BLOCKED", 0);
+            refreshScores();
+        }
+        if (sceneLogged == 1 && t >= sc.policeTick()) {
+            sceneLogged = 2;
+            log(Revision.Kind.NOTE, "POLICE ON SCENE AT " + siteName(i) + ": OFFICERS DIRECT TRAFFIC PAST THE CRASH", 0);
+        }
+        if (sceneLogged == 2 && t >= sc.towTick()) {
+            sceneLogged = 3;
+            log(Revision.Kind.NOTE, "TOW TRUCK AT " + siteName(i) + ": ALL TRAFFIC HELD WHILE IT LOADS", 0);
+        }
+        if (sceneLogged == 3 && t >= sc.clearTick()) {
+            sceneLogged = 4;
+            log(Revision.Kind.NOTE, "CRASH CLEARED AT " + siteName(i) + ": SIGNAL BACK IN CONTROL", 0);
+        }
+    }
+
+    /** Rolls for a crash at each intersection; clears crashes whose scene is cleared. */
+    private void processCrashes() {
+        int perHour = config.sim().secondsPerClockHour();
+        for (int i = 0; i < sites.length; i++) {
+            Site site = sites[i];
+            if (site.crashBlocked && activeCrash(i) == null) {
+                site.crashBlocked = false;
+                updateCapacity(i);
+            }
+            double chance = Safety.chancePerTick(safety, predictedCrashes(i), perHour);
+            // One draw per tick per intersection, whatever happens, so the stream stays aligned
+            // and a player's actions change only the odds, not the dice.
+            double roll = crashRolls[i].nextDouble();
+            if (roll < chance && !site.crashBlocked && site.underConstruction == null) {
+                Safety.Crash c = Safety.roll(safety, i, sessionTick, sim.skewDeg(i), site.roundabout,
+                        crashDetails[i], perHour);
+                crashes.add(c);
+                site.crashBlocked = true;
+                log(Revision.Kind.CRASH, "CRASH AT " + siteName(i) + ": " + c.type().label()
+                        + (c.injury() ? ", INJURIES" : ", PROPERTY DAMAGE ONLY") + ". LANE BLOCKED", 0);
+                updateCapacity(i);
+                refreshScores();
+            }
+        }
+    }
+
+    /** Discharge at an intersection: slowed by a work zone, a crash scene, or both. */
+    private void updateCapacity(int i) {
+        double f = 1.0;
+        if (sites[i].underConstruction != null) {
+            f *= config.risk().constructionCapacityFactor();
+        }
+        Safety.Crash crash = activeCrash(i);
+        if (crash != null && crash.type() != Safety.CrashType.LEFT_TURN) {
+            f *= safety.blockedCapacityFactor();     // the scripted scene is slowed by the traffic model itself
+        }
+        sim.setCapacityFactor(i, f);
+    }
+
     private void accrueTickets(Bucket bucket) {
-        Favorability.Config f = config.favorability();
+        Favorability.Config f = favorabilityConfig;
         double tickets = 0;
         double weighted = 0;
         if (f.ticketsEnabled()) {
@@ -220,19 +344,43 @@ public final class GameSession {
     }
 
     private void refreshScores() {
-        Favorability.Config f = config.favorability();
+        Favorability.Config f = favorabilityConfig;
         double index = config.congestion().index(sim.stats().recent(congestionWindowBuckets));
         scores = new Favorability.Scores(
                 Favorability.congestionScore(index),
                 Favorability.spendScore(ledger.netSpend(), ledger.budget()),
                 Favorability.demographicScore(f, demographicPoints),
-                Favorability.ticketScore(f, weightedTicketsInWindow));
+                Favorability.ticketScore(f, weightedTicketsInWindow),
+                safetyScore());
         target = Favorability.target(f, scores);
+    }
+
+    private double safetyScore() {
+        if (!level.safetyModel()) {
+            return 100;
+        }
+        long window = Math.round(safety.windowClockHours() * config.sim().secondsPerClockHour());
+        int recent = 0;
+        int injured = 0;
+        for (Safety.Crash c : crashes) {
+            if (c.tick() > sessionTick - window) {
+                recent++;
+                injured += c.injury() ? 1 : 0;
+            }
+        }
+        double start = 0;
+        for (double v : startCrashes) {
+            start += v;
+        }
+        return Safety.score(safety, predictedCrashesTotal(), start, recent, injured);
     }
 
     private void finish() {
         finished = true;
         refreshScores();
+        renewal = Renewal.evaluate(this);
+        log(Revision.Kind.RENEWAL, renewal.renewed() ? "CONTRACT CLOSED: RENEWED"
+                : "CONTRACT CLOSED: NOT RENEWED (" + renewal.firstShortfall().shortfall() + ")", 0);
         report = ReportCard.build(this);
     }
 
@@ -316,7 +464,7 @@ public final class GameSession {
             s.underConstruction = type;
             s.completionTick = sessionTick + buildTicks;
             s.pendingOverrun = outcome.extraCost();
-            sim.setCapacityFactor(i, config.risk().constructionCapacityFactor());
+            updateCapacity(i);
         }
         return Result.ok(type.label() + " ordered.");
     }
@@ -353,6 +501,14 @@ public final class GameSession {
             blocked = "Cameras already installed.";
         } else if (type == MeasureType.PHOTO_ENFORCEMENT && s.roundabout) {
             blocked = "Cameras need a signal.";
+        } else if (type == MeasureType.REALIGNMENT && s.roundabout) {
+            blocked = "The roundabout already squared it.";
+        } else if (type == MeasureType.REALIGNMENT && sim.skewDeg(i) <= 0) {
+            blocked = s.realigned ? "Already realigned." : "Already square.";
+        } else if (type == MeasureType.SAFETY_UPGRADE && s.roundabout) {
+            blocked = "Needs a signal.";
+        } else if (type == MeasureType.SAFETY_UPGRADE && s.upgraded) {
+            blocked = "Already upgraded.";
         } else if (!extensions.financing().canFund(ledger, cost)) {
             blocked = "Not enough money left.";
         }
@@ -425,6 +581,92 @@ public final class GameSession {
 
     public double favorability() {
         return favorability;
+    }
+
+    /** Favorability tunables in force: the defaults, or the level's own weights. */
+    public Favorability.Config favorabilityConfig() {
+        return favorabilityConfig;
+    }
+
+    /** Clock hours left until the contract closes. */
+    public double hoursLeft() {
+        return Math.max(0, (durationTicks - sessionTick) / (double) config.sim().secondsPerClockHour());
+    }
+
+    /** e.g. "FRI 21:00": when the contract closes. */
+    public String closingLabel() {
+        return clock.dayName(durationTicks) + " " + clock.timeLabel(durationTicks);
+    }
+
+    /** Session tick of each midnight before the close, for the schedule bar. */
+    public List<Long> midnights() {
+        List<Long> out = new ArrayList<>();
+        double start = level.startHour();
+        for (int day = 1; ; day++) {
+            long t = clock.ticksForClockHours(day * 24.0 - start);
+            if (t >= durationTicks) {
+                return out;
+            }
+            out.add(t);
+        }
+    }
+
+    /** Day name at a session tick. */
+    public String dayNameAt(long tick) {
+        return clock.dayName(tick);
+    }
+
+    /**
+     * Whether the contract would be renewed if it closed now. Once it has closed, the final
+     * decision.
+     */
+    public Renewal renewal() {
+        return finished ? renewal : Renewal.evaluate(this);
+    }
+
+    // ------------------------------------------------------------------ safety
+
+    /** Predicted crashes a year at an intersection as it stands now. */
+    public double predictedCrashes(int i) {
+        Site s = sites[i];
+        return Safety.predicted(safety, baseCrashes[i], sim.skewDeg(i), s.roundabout, s.cameras, s.upgraded);
+    }
+
+    /** Predicted crashes a year at an intersection when play began. */
+    public double startCrashes(int i) {
+        return startCrashes[i];
+    }
+
+    public double predictedCrashesTotal() {
+        double sum = 0;
+        for (int i = 0; i < sites.length; i++) {
+            sum += predictedCrashes(i);
+        }
+        return sum;
+    }
+
+    /** Every crash so far this contract (empty when the level has no crash model). */
+    public List<Safety.Crash> crashes() {
+        return Collections.unmodifiableList(crashes);
+    }
+
+    /** The crash blocking a lane at an intersection now, or null. */
+    public Safety.Crash activeCrash(int i) {
+        for (int k = crashes.size() - 1; k >= 0; k--) {
+            Safety.Crash c = crashes.get(k);
+            if (c.intersection() == i && c.activeAt(sessionTick)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    public boolean isRealigned(int i) {
+        return sites[i].realigned;
+    }
+
+    public boolean hasSafetyUpgrade(int i) {
+        return sites[i].upgraded;
     }
 
     public double favorabilityTarget() {

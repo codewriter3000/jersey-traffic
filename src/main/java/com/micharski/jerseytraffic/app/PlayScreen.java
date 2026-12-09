@@ -2,6 +2,7 @@ package com.micharski.jerseytraffic.app;
 
 import com.micharski.jerseytraffic.game.Demographics;
 import com.micharski.jerseytraffic.game.District;
+import com.micharski.jerseytraffic.game.FastForward;
 import com.micharski.jerseytraffic.game.GameCommand;
 import com.micharski.jerseytraffic.game.GameSession;
 import com.micharski.jerseytraffic.game.GameSession.MeasureOption;
@@ -26,6 +27,7 @@ import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.ColumnConstraints;
@@ -46,7 +48,7 @@ import java.util.Map;
  */
 final class PlayScreen implements Screen {
 
-    private enum Tab { TIMING, MEASURES, LOG }
+    enum Tab { TIMING, MEASURES, LOG }
 
     private final JerseyTrafficApp app;
     private final Theme theme;
@@ -55,6 +57,7 @@ final class PlayScreen implements Screen {
     private final SimConfig cfg;
     private final MapGeometry geometry;
     private final VehicleVisualizer vehicles;
+    private boolean sceneShown;
     private final Camera camera = new Camera();
     private final MapRenderer renderer;
     private final MapRenderer.Frame frame = new MapRenderer.Frame();
@@ -63,6 +66,14 @@ final class PlayScreen implements Screen {
     private final SignalPlan[] drafts;
 
     private final Pane root;
+    /** The screen plus the guided-tour overlay on top of it. */
+    private final StackPane stack;
+    private final Tour tour;
+    private final Button helpButton = new Button("?");
+    private final Button fastButton = new Button(">>24H");
+    private final Tooltip fastTip = new Tooltip();
+    /** The fast forward running now, or null. */
+    private FastForward fastForward;
     private final CanvasPane mapPane = new CanvasPane();
     private final CanvasPane hudPane = new CanvasPane();
     private final CanvasPane diagramPane = new CanvasPane();
@@ -90,7 +101,10 @@ final class PlayScreen implements Screen {
     private Stepper stepOffset;
 
     /** World units across the opening view: about one segment either side of an intersection. */
-    private static final double HOME_SPAN = 1500;
+    /** About 400 m across: one intersection with both its jughandles, cars large enough to read. */
+    private static final double HOME_SPAN = 600;
+    /** World units across the view when the map closes in on a crash scene: the box and a few car lengths of each leg. */
+    private static final double SCENE_SPAN = 250;
 
     private PlaySpeed speed = PlaySpeed.X1;
     private boolean keyMapDrag;
@@ -100,6 +114,7 @@ final class PlayScreen implements Screen {
     private int loggedRevisions = -1;
     private long flipFrame;
     private boolean dirty = true;
+    private long mapDraws;
     private boolean reported;
 
     private double pressX;
@@ -126,10 +141,10 @@ final class PlayScreen implements Screen {
         frame.vehicles = vehicles;
         frame.geometry = geometry;
         frame.camera = camera;
-        selected = worstIntersection();
-        // Open close enough to see the cars: the worst intersection and its neighbours' approaches.
-        camera.setHome(geometry.nodeX(selected), 0, HOME_SPAN,
-                2 * (MapGeometry.mainHalfWidth(3) + geometry.crossLeg()) + 70);
+        selected = level.crashSite() >= 0 ? level.crashSite() : worstIntersection();
+        // Open close enough to see the cars: the crash site if the contract has one, otherwise the worst intersection, its jughandles and queues.
+        camera.setHome(geometry.drawX(selected), 0, HOME_SPAN,
+                2 * (geometry.boxHalfY(3) + MapGeometry.RAMP_JOIN + 30));
 
         Pane topBar = buildTopBar();
         StackPane map = buildMap();
@@ -139,7 +154,7 @@ final class PlayScreen implements Screen {
             protected void layoutChildren() {
                 double w = getWidth();
                 double h = getHeight();
-                double barH = w >= 720 ? 54 : 104;
+                double barH = w >= 720 ? Hud.HEIGHT + 10 : Hud.HEIGHT + 60;
                 topBar.resizeRelocate(0, 0, w, barH);
                 double rest = Math.max(0, h - barH);
                 if (w >= 640 && w >= rest * 1.2) {
@@ -156,11 +171,129 @@ final class PlayScreen implements Screen {
         showTab(Tab.TIMING);
         setSpeed(PlaySpeed.X1);
         refreshInspector();
+        tour = new Tour(this, theme);
+        stack = new StackPane(root, tour.layer());
     }
 
     @Override
     public Parent node() {
-        return root;
+        return stack;
+    }
+
+    // ------------------------------------------------------------------ guided tour
+
+    Tour tour() {
+        return tour;
+    }
+
+    /** Starts the guided tour of the tools and readouts, where the contract offers one. */
+    void startTour() {
+        if (Tour.offeredFor(level)) {
+            tour.start();
+        }
+    }
+
+    /** A control on this screen by its id, or null. */
+    Node find(String id) {
+        return root.lookup("#" + id);
+    }
+
+    Camera camera() {
+        return camera;
+    }
+
+    MapGeometry geometry() {
+        return geometry;
+    }
+
+    CanvasPane mapPane() {
+        return mapPane;
+    }
+
+    CanvasPane hudPane() {
+        return hudPane;
+    }
+
+    Tab tab() {
+        return tab;
+    }
+
+    /** Marks the map and panel for a repaint on the next frame. */
+    void markDirty() {
+        dirty = true;
+    }
+
+    /** Puts every draft back as it was: the tour's own edits do not outlive it. */
+    void restoreDrafts(SignalPlan[] saved) {
+        System.arraycopy(saved, 0, drafts, 0, drafts.length);
+        changed(null);
+    }
+
+    SignalPlan[] draftsCopy() {
+        return drafts.clone();
+    }
+
+    /** Glides the map to an intersection at about {@code span} world units across. */
+    void showAt(int i, double span) {
+        camera.glideToSpan(geometry.drawX(i), 0, span);
+        dirty = true;
+    }
+
+    static double homeSpan() {
+        return HOME_SPAN;
+    }
+
+    /**
+     * Where a node is on screen, in scene coordinates, cut to the part the inspector's scroll
+     * pane shows when the node sits inside it. Null when none of it is showing.
+     */
+    javafx.geometry.Bounds visibleBounds(Node n) {
+        if (n == null || n.getScene() == null || !n.isVisible()) {
+            return null;
+        }
+        javafx.geometry.Bounds b = n.localToScene(n.getBoundsInLocal());
+        for (Node p = n.getParent(); p != null; p = p.getParent()) {
+            if (p == scroll) {
+                Node vp = scroll.lookup(".viewport");
+                javafx.geometry.Bounds v = (vp != null ? vp : scroll).localToScene(
+                        (vp != null ? vp : scroll).getBoundsInLocal());
+                double x0 = Math.max(b.getMinX(), v.getMinX());
+                double y0 = Math.max(b.getMinY(), v.getMinY());
+                double x1 = Math.min(b.getMaxX(), v.getMaxX());
+                double y1 = Math.min(b.getMaxY(), v.getMaxY());
+                if (x1 - x0 < 2 || y1 - y0 < 2) {
+                    return null;
+                }
+                return new javafx.geometry.BoundingBox(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+        return b;
+    }
+
+    /** Scrolls the inspector so a node inside it is in view, nearest edge first. */
+    void reveal(Node n) {
+        scroll.layout();
+        Node content = scroll.getContent();
+        if (n == null || content == null) {
+            return;
+        }
+        javafx.geometry.Bounds inContent = content.sceneToLocal(n.localToScene(n.getBoundsInLocal()));
+        double contentH = content.getBoundsInLocal().getHeight();
+        double viewH = scroll.getViewportBounds().getHeight();
+        if (inContent == null || contentH <= viewH) {
+            scroll.setVvalue(0);
+            return;
+        }
+        double top = (contentH - viewH) * scroll.getVvalue();
+        double y;
+        if (inContent.getMinY() < top) {
+            y = inContent.getMinY() - 6;
+        } else if (inContent.getMaxY() > top + viewH) {
+            y = Math.min(inContent.getMinY() - 6, inContent.getMaxY() + 6 - viewH);
+        } else {
+            return;
+        }
+        scroll.setVvalue(Math.max(0, Math.min(1, y / (contentH - viewH))));
     }
 
     // ------------------------------------------------------------------ construction
@@ -174,22 +307,39 @@ final class PlayScreen implements Screen {
             speedButtons.put(s, b);
             speeds.getChildren().add(b);
         }
+        fastButton.setId("fast-forward");
+        fastButton.setOnAction(e -> fastForward());
+        fastTip.setShowDelay(javafx.util.Duration.millis(250));
+        fastTip.setShowDuration(javafx.util.Duration.INDEFINITE);
+        fastTip.setWrapText(true);
+        fastTip.setMaxWidth(320);
+        fastTip.setOnShowing(e -> refreshFastTip());
+        fastButton.setTooltip(fastTip);
+        speeds.getChildren().add(fastButton);
+        speeds.setId("speeds");
         themeButton.setId("theme");
         themeButton.setOnAction(e -> app.toggleTheme());
         hudPane.setId("hud");
-        Pane bar = new Pane(speeds, hudPane, themeButton) {
+        helpButton.setId("help");
+        helpButton.setOnAction(e -> startTour());
+        boolean help = Tour.offeredFor(level);
+        helpButton.setVisible(help);
+        Pane bar = new Pane(speeds, hudPane, themeButton, helpButton) {
             @Override
             protected void layoutChildren() {
                 double w = getWidth();
                 double pad = 5;
                 double sw = speeds.prefWidth(-1);
+                double hw = help ? Math.max(44, helpButton.prefWidth(-1)) : 0;
                 double tw = themeButton.prefWidth(-1);
                 speeds.resizeRelocate(pad, pad, sw, 44);
                 themeButton.resizeRelocate(w - pad - tw, pad, tw, 44);
+                helpButton.resizeRelocate(w - pad - tw - 4 - hw, pad, hw, 44);
+                tw += help ? hw + 4 : 0;
                 if (w >= 720) {
-                    hudPane.resizeRelocate(pad + sw + 8, pad, Math.max(1, w - sw - tw - 2 * pad - 16), 44);
+                    hudPane.resizeRelocate(pad + sw + 8, pad, Math.max(1, w - sw - tw - 2 * pad - 16), Hud.HEIGHT);
                 } else {
-                    hudPane.resizeRelocate(pad, pad + 50, Math.max(1, w - 2 * pad), 44);
+                    hudPane.resizeRelocate(pad, pad + 50, Math.max(1, w - 2 * pad), Hud.HEIGHT);
                 }
             }
         };
@@ -265,6 +415,7 @@ final class PlayScreen implements Screen {
             dirty = true;
         });
         HBox zoom = new HBox(4, zoomOut, zoomIn, fit);
+        zoom.setId("zoom");
         zoom.setPickOnBounds(false);
         zoom.setMaxSize(HBox.USE_PREF_SIZE, HBox.USE_PREF_SIZE);
         StackPane stack = new StackPane(mapPane, zoom);
@@ -288,9 +439,11 @@ final class PlayScreen implements Screen {
         titles.setMinWidth(0);
         HBox.setHgrow(titles, Priority.ALWAYS);
         HBox header = new HBox(6, prev, titles, next);
+        header.setId("inspector-head");
         header.setAlignment(Pos.CENTER_LEFT);
 
         HBox tabs = new HBox(4);
+        tabs.setId("tabs");
         for (Tab t : Tab.values()) {
             Button b = new Button(t.name());
             b.setId("tab-" + t.name());
@@ -329,6 +482,7 @@ final class PlayScreen implements Screen {
         stepSplit = new Stepper("split", "SPLIT: MAIN / CROSS GREEN", () -> editSplit(-0.02), () -> editSplit(0.02));
         stepOffset = new Stepper("offset", "OFFSET (MAIN GREEN START)", () -> editOffset(-5), () -> editOffset(5));
         fieldLabel.getStyleClass().add("jt-caption");
+        fieldLabel.setId("field");
         fieldLabel.setWrapText(true);
         diagramPane.setId("diagram");
         diagramPane.setPrefHeight(128);
@@ -367,6 +521,7 @@ final class PlayScreen implements Screen {
         VBox district = new VBox(districtLabel);
         district.getStyleClass().addAll("jt-block", "jt-pad");
         VBox box = new VBox(6, district);
+        district.setId("district-card");
         for (MeasureType type : MeasureType.values()) {
             if (type == MeasureType.SIGNAL_RETIMING || !level.offeredMeasures().contains(type)) {
                 continue;
@@ -413,6 +568,7 @@ final class PlayScreen implements Screen {
         ColumnConstraints amount = new ColumnConstraints(62);
         logGrid.getColumnConstraints().addAll(rev, text, amount);
         logGrid.getStyleClass().add("jt-block");
+        logGrid.setId("log");
         VBox box = new VBox(logGrid);
         box.setPadding(new Insets(6));
         return box;
@@ -422,11 +578,18 @@ final class PlayScreen implements Screen {
 
     @Override
     public void update(double dtSeconds, long flip, boolean flipAdvanced) {
-        if (camera.step(dtSeconds)) {
-            dirty = true;
+        boolean mapMoved = camera.step(dtSeconds);
+        tour.update(dtSeconds, flip);
+        if (fastForward != null) {
+            advance(fastForward.advance(dtSeconds));
+            if (fastForward.finished()) {
+                // Landed: carry on at 1x from here.
+                fastForward = null;
+                setSpeed(PlaySpeed.X1);
+            }
+        } else {
+            advance(simClock.advance(dtSeconds, speed.multiplier()));
         }
-        int ticks = simClock.advance(dtSeconds, speed.multiplier());
-        advance(ticks);
         if (session.finished()) {
             if (!reported) {
                 reported = true;
@@ -440,6 +603,10 @@ final class PlayScreen implements Screen {
                 refreshInspector();
             }
             draw();
+        } else if (mapMoved || speed != PlaySpeed.PAUSED) {
+            // Cars and the camera move smoothly at the display's own rate; the panel, the HUD
+            // and the hand-drawn wobble keep to the flipbook rate.
+            drawMap();
         }
     }
 
@@ -449,15 +616,19 @@ final class PlayScreen implements Screen {
             session.tick();
             vehicles.update();
         }
+        com.micharski.jerseytraffic.sim.Scene scene = session.sim().scene();
+        if (!sceneShown && scene != null && scene.live()) {
+            // The demonstration crash is a few seconds off: bring the map in close to watch it.
+            sceneShown = true;
+            camera.glideTo(geometry.drawX(scene.intersection()), 0, SCENE_SPAN);
+            dirty = true;
+        }
     }
 
     private void draw() {
         dirty = false;
         long boil = flipFrame / 3;
-        frame.selected = selected;
-        frame.flipFrame = flipFrame;
-        frame.animSeconds = flipFrame / (double) JerseyTrafficApp.FLIPBOOK_FPS;
-        renderer.draw(mapPane.gc(), mapPane.canvas().getWidth(), mapPane.canvas().getHeight(), frame);
+        drawMap();
         Hud.draw(hudPane.gc(), hudPane.canvas().getWidth(), hudPane.canvas().getHeight(), theme, session, boil);
         if (tab == Tab.TIMING) {
             SignalPlan[] shown = new SignalPlan[drafts.length];
@@ -469,10 +640,28 @@ final class PlayScreen implements Screen {
         }
     }
 
+    private void drawMap() {
+        frame.selected = selected;
+        frame.flipFrame = flipFrame;
+        frame.animSeconds = flipFrame / (double) JerseyTrafficApp.FLIPBOOK_FPS;
+        frame.vehicleAlpha = fastForward != null ? fastForward.fraction() : simClock.fraction();
+        renderer.draw(mapPane.gc(), mapPane.canvas().getWidth(), mapPane.canvas().getHeight(), frame);
+        mapDraws++;
+    }
+
+    /** Map repaints since the screen opened, for the smoke test's frame-rate check. */
+    long mapDraws() {
+        return mapDraws;
+    }
+
     // ------------------------------------------------------------------ actions
 
     GameSession session() {
         return session;
+    }
+
+    VehicleVisualizer vehicles() {
+        return vehicles;
     }
 
     int selected() {
@@ -489,13 +678,14 @@ final class PlayScreen implements Screen {
         return camera.wx(mapPane.canvas().getWidth() / 2);
     }
 
+    /** World x of an intersection's centre on the drawing. */
     double nodeX(int i) {
-        return geometry.nodeX(i);
+        return geometry.drawX(i);
     }
 
     /** Canvas position of an intersection's centre, for scripted taps. */
     double[] screenPositionOf(int i) {
-        return new double[] {camera.sx(geometry.nodeX(i)), camera.sy(0)};
+        return new double[] {camera.sx(geometry.drawX(i)), camera.sy(0)};
     }
 
     PlaySpeed speed() {
@@ -503,10 +693,83 @@ final class PlayScreen implements Screen {
     }
 
     void setSpeed(PlaySpeed s) {
+        // Any speed button (or the tour pausing) stops a fast forward where it is.
+        fastForward = null;
         speed = s;
         for (Map.Entry<PlaySpeed, Button> e : speedButtons.entrySet()) {
             setClass(e.getValue(), "jt-on", e.getKey() == s);
         }
+        setClass(fastButton, "jt-on", false);
+    }
+
+    /** Simulation ticks one press of the fast-forward button would cover now. */
+    long fastForwardTicks() {
+        long day = Math.round(cfg.ticksPerDay() * FastForward.CLOCK_HOURS / 24.0);
+        return Math.max(0, Math.min(day, session.durationTicks() - session.sessionTick()));
+    }
+
+    /** True when a fast forward now would run to the close of the contract, not a full day. */
+    boolean fastForwardEndsContract() {
+        long day = Math.round(cfg.ticksPerDay() * FastForward.CLOCK_HOURS / 24.0);
+        return session.durationTicks() - session.sessionTick() <= day;
+    }
+
+    boolean fastForwarding() {
+        return fastForward != null;
+    }
+
+    /**
+     * Runs 24 clock hours (or to the close of the contract, if that is sooner) in five real
+     * seconds: up from the present speed, smoothly, and back down to 1x as it lands.
+     */
+    void fastForward() {
+        if (fastForward != null || session.finished() || tour.active()) {
+            return;
+        }
+        double rate = speed.multiplier() * PlaySpeed.TICKS_PER_SECOND_AT_1X;
+        boolean toEnd = fastForwardEndsContract();
+        fastForward = new FastForward(fastForwardTicks(), rate, PlaySpeed.TICKS_PER_SECOND_AT_1X,
+                FastForward.SECONDS);
+        speed = PlaySpeed.X1;
+        for (Button b : speedButtons.values()) {
+            setClass(b, "jt-on", false);
+        }
+        setClass(fastButton, "jt-on", true);
+        changed(toEnd ? "Fast forward to the close of the contract, " + session.closingLabel() + "."
+                : "Fast forward 24 hours, then back to 1x.");
+    }
+
+    /** The hover text: plain help, or a warning when the press would close the contract. */
+    private void refreshFastTip() {
+        boolean toEnd = fastForwardEndsContract();
+        String text;
+        if (toEnd) {
+            long hours = Math.round(fastForwardTicks() / (double) cfg.secondsPerClockHour());
+            text = "WARNING: THE CONTRACT CLOSES IN " + (hours < 1 ? "UNDER AN HOUR" : hours + " h")
+                    + " (" + session.closingLabel() + "). FAST FORWARD WILL RUN RIGHT TO THE END OF THE "
+                    + "CONTRACT AND CLOSE IT: THE 5 SECONDS LAND ON " + session.closingLabel()
+                    + ", NOT 24 HOURS AHEAD.";
+        } else {
+            text = "FAST FORWARD 24 HOURS IN 5 SECONDS, THEN BACK TO 1x. KEY: F.";
+        }
+        fastTip.setText(text);
+        fastTip.setStyle("-fx-background-color: " + css(theme.color("paper")) + ";"
+                + " -fx-text-fill: " + css(theme.color(toEnd ? "red" : "ink")) + ";"
+                + " -fx-border-color: " + css(theme.color(toEnd ? "red" : "ink")) + ";"
+                + " -fx-border-width: 1.5; -fx-background-radius: 0; -fx-padding: 6 8 6 8;"
+                + " -fx-font-family: \"" + theme.fontFamily() + "\"; -fx-font-size: 12px;");
+        setClass(fastButton, "jt-risky", toEnd);
+    }
+
+    /** The hover text now, for scripted checks. */
+    String fastForwardTip() {
+        refreshFastTip();
+        return fastTip.getText();
+    }
+
+    private static String css(javafx.scene.paint.Color c) {
+        return String.format("#%02x%02x%02x", Math.round(c.getRed() * 255), Math.round(c.getGreen() * 255),
+                Math.round(c.getBlue() * 255));
     }
 
     void togglePause() {
@@ -522,7 +785,7 @@ final class PlayScreen implements Screen {
     /** Selects an intersection and glides the map to it. */
     void selectAndShow(int i) {
         select(i);
-        camera.glideTo(geometry.nodeX(i), 0);
+        camera.glideTo(geometry.drawX(i), 0);
         dirty = true;
     }
 
@@ -543,7 +806,7 @@ final class PlayScreen implements Screen {
         dirty = true;
     }
 
-    private int worstIntersection() {
+    int worstIntersection() {
         int worst = 0;
         for (int i = 1; i < drafts.length; i++) {
             if (session.liveDelay(i) > session.liveDelay(worst)) {
@@ -565,7 +828,7 @@ final class PlayScreen implements Screen {
         dirty = true;
     }
 
-    private void showTab(Tab t) {
+    void showTab(Tab t) {
         tab = t;
         for (Map.Entry<Tab, Button> e : tabButtons.entrySet()) {
             setClass(e.getValue(), "jt-on", e.getKey() == t);
@@ -604,16 +867,31 @@ final class PlayScreen implements Screen {
         changed("");
     }
 
-    private boolean draftDiffers(int i) {
+    boolean draftDiffers(int i) {
         return !session.isRoundabout(i) && !drafts[i].equals(session.sim().plan(i));
     }
 
+    /** True (and says why) while the tour is up: it shows the buttons but spends nothing. */
+    private boolean touring() {
+        if (tour.active()) {
+            changed("The tour only shows this. Finish the tour to issue work orders or order construction.");
+            return true;
+        }
+        return false;
+    }
+
     private void issueSelected() {
+        if (touring()) {
+            return;
+        }
         GameCommand.Result r = session.apply(new GameCommand.Retime(selected, drafts[selected]));
         changed(r.message());
     }
 
     private void issueAllChanged() {
+        if (touring()) {
+            return;
+        }
         int issued = 0;
         String problem = null;
         for (int i = 0; i < drafts.length; i++) {
@@ -648,7 +926,7 @@ final class PlayScreen implements Screen {
     }
 
     private void confirmOrder() {
-        if (pendingOrder == null) {
+        if (pendingOrder == null || touring()) {
             return;
         }
         GameCommand.Result r = session.apply(new GameCommand.Build(pendingOrder, selected));
@@ -678,6 +956,7 @@ final class PlayScreen implements Screen {
 
     private void refreshInspector() {
         themeButton.setText(theme.mode() == com.micharski.jerseytraffic.theme.ThemeMode.LIGHT ? "DARK" : "LIGHT");
+        refreshFastTip();
         FlowSimulation sim = session.sim();
         District district = level.districtOf(selected);
         boolean roundabout = session.isRoundabout(selected);
@@ -728,7 +1007,8 @@ final class PlayScreen implements Screen {
                     + String.format("%nMEDIAN INCOME    $%,d%nHOMEOWNERSHIP    %s%nCAR OWNERSHIP    %s",
                     Math.round(demo.medianIncome()), pct(demo.homeownership()), pct(demo.carOwnership()))
                     + (work != null ? String.format("%nWORK ZONE: %s, %d h LEFT", work.label(),
-                    Math.round(session.constructionHoursLeft(selected))) : ""));
+                    Math.round(session.constructionHoursLeft(selected))) : "")
+                    + safetyNote());
             for (Map.Entry<MeasureType, Button> e : measureButtons.entrySet()) {
                 MeasureOption opt = session.option(e.getKey(), selected);
                 Button b = e.getValue();
@@ -750,6 +1030,24 @@ final class PlayScreen implements Screen {
         }
     }
 
+    /** Crash figures for the selected intersection, where the level models crashes. */
+    private String safetyNote() {
+        if (!level.safetyModel()) {
+            return "";
+        }
+        double skew = session.sim().skewDeg(selected);
+        long crashes = session.crashes().stream().filter(c -> c.intersection() == selected).count();
+        StringBuilder sb = new StringBuilder(String.format("%n%nPREDICTED CRASHES  %.1f A YEAR (WAS %.1f)",
+                session.predictedCrashes(selected), session.startCrashes(selected)));
+        if (level.crashSite() == selected) {
+            sb.append(String.format("%nRENEWAL NEEDS      %.1f OR FEWER", level.maxCrashesPerYear()));
+        }
+        sb.append(skew > 0 ? String.format("%nCROSSING ANGLE     %.0f DEG (%.0f OFF SQUARE)", 90 - skew, skew)
+                : "\nCROSSING ANGLE     SQUARE");
+        sb.append(String.format("%nCRASHES THIS WEEK  %d", crashes));
+        return sb.toString();
+    }
+
     private String orderSummary(MeasureOption opt) {
         RiskRules.Rule rule = session.config().risk().rule(opt.type());
         RiskRules.Assessment a = opt.assessment();
@@ -757,6 +1055,20 @@ final class PlayScreen implements Screen {
         sb.append(opt.type().label()).append(" AT ")
                 .append(level.corridor().intersections().get(opt.intersection()).name()).append("\n");
         sb.append(blurb(opt.type())).append("\n");
+        if (level.safetyModel()) {
+            double cmf = opt.type() == MeasureType.ROUNDABOUT ? session.config().safety().cmfRoundabout()
+                    : session.config().safety().cmf(opt.type());
+            double skewCmf = com.micharski.jerseytraffic.game.Safety.skewFactor(session.config().safety(),
+                    session.sim().skewDeg(opt.intersection()));
+            if (opt.type() == MeasureType.ROUNDABOUT || opt.type() == MeasureType.REALIGNMENT) {
+                cmf /= skewCmf;
+            }
+            if (cmf < 1) {
+                sb.append(String.format("PREDICTED CRASHES HERE %.1f -> %.1f A YEAR.%n",
+                        session.predictedCrashes(opt.intersection()),
+                        session.predictedCrashes(opt.intersection()) * cmf));
+            }
+        }
         sb.append("CONTRACT PRICE ").append(Hud.money(opt.cost()));
         if (rule.buildClockHours() > 0) {
             sb.append(String.format(". WORK ZONE %d h AT %s CAPACITY", Math.round(rule.buildClockHours()),
@@ -781,17 +1093,24 @@ final class PlayScreen implements Screen {
         return sb.toString();
     }
 
-    private static String blurb(MeasureType type) {
+    private String blurb(MeasureType type) {
         switch (type) {
             case ROUNDABOUT:
                 return "Replaces the signal. Nothing to time; entries yield, so capacity falls as "
                         + "circulating traffic rises.";
             case ROAD_WIDENING:
-                return "Third lane each way on the Route 61 approaches. New capacity draws new traffic.";
+                return "Third lane each way on the " + level.corridor().routeName()
+                        + " approaches. New capacity draws new traffic.";
             case PHOTO_ENFORCEMENT:
                 return "Red-light cameras. Fines offset spending; every ticket costs goodwill.";
             case BIKE_LANE:
                 return "Striped bike lanes on the cross street.";
+            case REALIGNMENT:
+                return "Rebuilds the cross street on a new curve so it meets the route square. "
+                        + "Shorter crossing, clear sight lines; land from the corner lots.";
+            case SAFETY_UPGRADE:
+                return "Retroreflective signal backplates, yellow and all-red times set for the long "
+                        + "crossing, high-visibility crosswalks and skew warning signs.";
             default:
                 return "";
         }
@@ -826,7 +1145,7 @@ final class PlayScreen implements Screen {
                 l.setMaxWidth(Double.MAX_VALUE);
                 l.setMaxHeight(Double.MAX_VALUE);
                 l.getStyleClass().add("jt-cell");
-                if (r.kind() == Revision.Kind.COST_OVERRUN || r.kind() == Revision.Kind.PUSHBACK) {
+                if (r.bad()) {
                     l.getStyleClass().add("jt-red");
                 }
                 logGrid.add(l, c, row);

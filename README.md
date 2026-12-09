@@ -1,12 +1,22 @@
 # Jersey Traffic
 
 A single-player traffic-engineering puzzle game. You are the Chief Highway Engineer of a
-fictional state DOT. Level 1 is Route 61: four congested signalized intersections through the
-Borough of Marlow and Gifflin Township. Retime the signals (cycle length, main-street split,
-offset), convert an intersection to a roundabout if you must, and keep the public on your side
-until the contract closes on Friday night. The report card is stamped PASS or FAIL.
+fictional state DOT, working contract by contract. Each contract runs one working week, Monday
+morning to Friday 21:00. When it closes, the State renews it only if you met its terms, and the report card is
+stamped RENEWED or NOT RENEWED.
 
-This is the MVP: Level 1 only, placeholder art.
+- **Contract 1, Route 61:** four congested signalized intersections through the Borough of
+  Marlow and Gifflin Township. Retime the signals (cycle length, main-street split, offset),
+  convert an intersection to a roundabout if you must, and keep the public on your side.
+- **Contract 2, Route 74 at Hollow Brook Rd:** a county road that crosses the state route at
+  50 degrees, 40 degrees off square, with 41 crashes in three years. Route 74 is an older
+  undivided road without jughandles, so drivers turn left across oncoming traffic. In the first
+  hour one of them is hit: police direct traffic round the wrecks and a tow truck clears them,
+  and you watch what a crash does to a rush hour. More crashes happen during play and block a
+  lane. Bring predicted crashes there down to 7 a year or fewer and keep the public behind
+  you: realign the road, build a roundabout, or try the cheaper fixes.
+
+Renewing Contract 1 offers Contract 2; both can also be picked on the briefing. Placeholder art.
 
 ![Play screen](docs/evidence/desktop-play-light.png)
 
@@ -36,22 +46,41 @@ mvn javafx:run -Djavafx.args="--theme=dark --size=800x360 --skip-briefing"
 |---|---|
 | `--theme=dark` | Start in the dark theme (switchable at any time in the app) |
 | `--size=WxH` | Window size, for example `390x844` to try a phone layout |
-| `--skip-briefing` | Open straight into Level 1 |
+| `--level=level2` | Start on Contract 2 (default `level1`) |
+| `--skip-briefing` | Open straight into play |
 | `--insets=TOP,BOTTOM` | Padding kept clear for phone system bars (default `28,24` on Android, none on desktop) |
 
 ## Playing
 
-- **Top bar:** pause (`II`), `1x` / `2x` / `4x`, the clock, congestion index, favorability
-  against the pass mark, funds, and the light/dark switch.
+**New here?** Press TAKE THE TOUR on Contract 1's briefing. The guided tour stops at every
+control and readout on the play screen, dims the rest and says what it does, with three small
+things to try on the way. The contract stays paused throughout, and everything is put back
+afterwards. The `?` button on the top bar runs the tour again; Esc leaves it.
+
+- **Top bar:** pause (`II`), `1x` / `2x` / `4x`, `>>24H` (fast forward a whole day in 5
+  seconds, easing back to 1x; on the last day it runs to the close, and the button turns red
+  and its hover text warns you), the clock, congestion index,
+  favorability against the pass mark, funds (and on Contract 2, predicted crashes a year at
+  Hollow Brook Rd against the limit), `?` for the guided tour (Contract 1), and the light/dark switch. Under them, the **contract
+  strip**: when the contract closes, a schedule bar from Monday to Friday with the time gone
+  filled in, the time left, and whether the contract would be renewed if it closed now
+  (`RENEWAL: ON TRACK`, or `RENEWAL AT RISK` with the term you are missing).
 - **Map:** tap an intersection to select it. Drag to pan; mouse wheel, pinch, or the `-` `+`
   `FIT` buttons to zoom. `<` and `>` in the inspector select and glide to the neighbouring
   intersection; tap or drag the key map (top left) to jump along the corridor. The letter on
   each intersection is its level of service (A to F); a red line along an approach is its
-  queue. Each car symbol is 3 vehicles and stays on screen from the edge of the map, through
-  queues and intersections, to the edge of the map. Cars slow down for turns, change lanes,
-  wait in the middle of the intersection to turn left until oncoming traffic clears, and yield
-  at roundabouts; state-route left-turners use the jughandle ramps. Road lengths are to scale (the corridor is
-  about 2.5 km between the first and last signal); lane widths and cars are exaggerated.
+  queue. Every vehicle is drawn, and each stays on screen from the edge of the map, through
+  queues and intersections, to the edge of the map. Cars move off a green as a start-up wave,
+  slow down for turns, change lanes, turn left from the cross streets' left-turn lanes, and
+  yield at roundabouts. Each signal is drawn as a real installation: mast arms with a head over
+  every lane, flashing-yellow-arrow heads over the left-turn lanes, pedestrian countdown signals,
+  street-name signs and the controller cabinet. Zoom in to read them. On Route 61 state-route left-turners use the jughandle ramps, stop at
+  the STOP sign where the ramp meets the cross street, and turn left when there is a gap. On
+  Route 74, which has no median and no jughandles, they pull into the middle of the
+  intersection and wait for a gap in oncoming traffic while the cars behind go round. Everything
+  is drawn to scale (the corridor is about 2.5 km between the first and last signal), with
+  FHWA / AASHTO lane, shoulder and curb dimensions, MUTCD pavement markings and AASHTO design
+  vehicles.
 - **TIMING tab:** steppers edit a *draft* plan (press and hold to repeat). The time-space
   diagram shows all drafts: bars are main-street green, slanted lines are platoons. Nothing
   changes on the street until you press ISSUE WORK ORDER ($4,000 per signal).
@@ -59,9 +88,44 @@ mvn javafx:run -Djavafx.args="--theme=dark --size=800x360 --skip-briefing"
   AVAILABLE or AVAILABLE BUT RISKY. Ordering one shows the price, the work-zone time and the
   odds of a cost overrun or organized pushback before you confirm.
 - **LOG tab:** the revision table of everything you ordered and what came of it.
-- **Keyboard (desktop):** `Space` or `P` pause, `1` `2` `4` speed, `T` theme.
+- **Keyboard (desktop):** `Space` or `P` pause, `1` `2` `4` speed, `F` fast forward, `T` theme. In the
+  tour: right arrow or `Enter` next, left arrow back, `Esc` end.
 
-A full week is 28 minutes at 1x, 14 at 2x. RETRY on the report card starts again immediately.
+A contract is about 56 minutes at 1x, 28 at 2x and 14 at 4x; fast forward skips a day in 5
+seconds. At 1x a 60 s signal cycle
+takes 10 real seconds.
+
+**Renewal.** Contract 1 is renewed if public favorability is 65 or more when it closes.
+Contract 2 needs favorability of 58 or more and predicted crashes at Hollow Brook Rd of 7.0 a year
+or fewer. The report card lists each term as MET or NOT MET. The last line of the revision table
+records the decision. A renewed contract offers NEXT CONTRACT (or REPLAY on the last one). One
+that is not renewed offers RETRY, which starts again at once with fresh demand noise and dice.
+
+**Crashes (Contract 2).** Predicted crashes a year follow the Highway Safety Manual method. A
+safety performance function of the traffic on both roads is multiplied by crash modification
+factors for the skew and for each countermeasure in place. Crash events happen at 20 times the
+predicted rate, so a contract week shows a few months of crashes. Each crash scene cuts the
+intersection's discharge to 70 % for 24 to 90 minutes and costs goodwill. The fixes on offer:
+
+| Measure | Price | Work zone | Crashes at Hollow Brook |
+|---|---|---|---|
+| Roundabout conversion | $800K | 16 h | 14.2 -> 4.1 a year (squares the crossing too) |
+| Realign cross street | $1.10M | 24 h | 14.2 -> 7.8 |
+| Signal safety upgrade | $120K | 4 h | x 0.80 |
+| Red-light cameras | $60K | none | x 0.90, and tickets |
+
+**The demonstration crash (Contract 2).** Within the first clock hour (about 06:47 with the
+default timings) a driver turning left off Route 74 at Hollow Brook Rd pulls out in front of an
+oncoming car. The map closes in on it by itself. What follows runs to the clock:
+
+| When | What happens |
+|---|---|
+| The crash | Two wrecks block both inside lanes. The signal keeps running. Traffic on Route 74 squeezes past in the outside lanes one car at a time; nobody turns left. |
+| 10 minutes later | Two police cars arrive down the side street, an officer takes each side of the wrecks, flares go down, the signal goes to flashing red, and drivers go when the officers send them. |
+| 30 minutes later | The tow truck is in place. Officers hold all traffic while it winches both cars on (4 minutes) and drives off west. |
+| Then | The intersection reopens, the signal takes over again, the police leave, and the backup (about 20 vehicles each way on Route 74) drains. |
+
+The LOG tab records each step. The crash counts against the safety score like any other.
 
 ## Test
 
@@ -69,13 +133,33 @@ A full week is 28 minutes at 1x, 14 at 2x. RETRY on the report card starts again
 mvn test
 ```
 
-134 tests: flow model, signal timing, congestion metric, win check, demographic risk,
-favorability, the level file, the asset manifest, the palette and skin, layering rules, the
-vehicle visualizer (symbols only vanish at the map edge and track the model's counts; cars never
-collide at signals, brake before turns, wait mid-intersection to turn left, and circle the
-roundabout island), and the scripted solver (`SolverTest`: the default timings lose, a known-good retiming wins, and seeded
-headless runs are bit-for-bit repeatable). One test is skipped by default: the UI smoke test,
-because it opens windows.
+176 tests. They cover:
+
+- the flow model, signal timing (including the pedestrian signals' WALK and countdown) and the congestion metric;
+- the undivided road and the crash scene in the flow model (`SceneModelTest`): left turns at
+  the signal and what they cost in capacity, the scene's timetable, the forecast following the
+  signal until it is fixed, police taking over from the signal, the hold, and the backup;
+- the win check, demographic risk and favorability;
+- the fast-forward speed curve (`FastForwardTest`): lands on the tick in 5 s, starts and ends at the right speed with no jolt, never runs backwards, and hands out every tick once however uneven the frames;
+- the level files, the asset manifest, the palette and skin, and the layering rules;
+- the vehicle visualizer: symbols only vanish at the map edge and track the model's counts, and are drawn smoothly between ticks;
+  cars never collide at signals, brake before turns, wait mid-intersection to turn left,
+  circle the roundabout island, and discharge from a green without stopping again;
+- the skewed-crossing drawing (`SkewTest`): the street leans 40 degrees and keeps its true
+  lane width, the drawing never folds, cars head along the leaning street and do not collide;
+- the crash scene in the picture (`CrashSceneTest`): two cars already on the road collide,
+  police arrive at 10 minutes and the tow truck at 30, traffic passes the wrecks in the outside
+  lanes one at a time, everyone is held while the tow truck loads, the queue builds and drains,
+  and nobody drives through anybody, over 7 seeds;
+- the scripted solvers:
+  - `SolverTest`, Contract 1: the default timings lose, a known-good retiming wins, and seeded
+    headless runs are bit-for-bit repeatable;
+  - `ContractTwoTest`: doing nothing and the cheap fixes are not renewed, a roundabout or a
+    realignment plus the safety upgrade is renewed, the demonstration crash follows its
+    timetable and is logged, ordinary crashes block a lane and clear, crash counts follow the
+    prediction, and the contract strip counts down to Friday 21:00.
+
+One test is skipped by default: the UI smoke test, because it opens windows.
 
 ### UI smoke test (opens windows)
 
@@ -84,11 +168,27 @@ xvfb-run -a mvn test -Dui.smoke=true -Dtest=UiSmokeTest     # headless Linux
 mvn test -Dui.smoke=true -Dtest=UiSmokeTest                 # machine with a display
 ```
 
-It launches the real app at 1120x700, 800x360 and 390x844, presses the real buttons through a
-whole winning week and a whole losing week, checks 40 things per size (clock speeds, retiming
-lowers congestion, map navigation with `<` `>` and the key map, PASS and FAIL stamps, retry,
-theme switch, every button at least 44 px), and
-saves screenshots and a `result.txt` per size under `target/ui-smoke/`.
+It launches the real app at 1120x700, 800x360 and 390x844 and presses the real buttons through
+three whole contracts: Contract 1 renewed, Contract 1 not renewed, and Contract 2 with the
+demonstration crash and a roundabout, renewed. It checks 91 things per size, and saves close-ups of the signals:
+
+- the guided tour, entered from the briefing: all 28 stops, each on screen with its card inside
+  the window and clear of the target; the three try-it steps moving on by themselves; ISSUE refused mid-tour; nothing
+  issued and no contract time spent; speed, selection and drafts put back; `?` and Esc;
+- the clock speeds and the contract strip;
+- fast forward: 4,320 ticks (24 clock hours) in 5.0 s from pause, rising to a peak mid-way and
+  landing at 1x; nine hours before the close, the red button and warning, and a run to the
+  report card in 5 s;
+- that retiming lowers congestion;
+- map navigation with `<` `>` and the key map;
+- the RENEWED and NOT RENEWED stamps, NEXT CONTRACT and retry;
+- the contract picker;
+- the crash scene: scheduled in the first hour, logged as a left-turn crash, two officers,
+  police at 10 minutes, the tow truck at 30, and gone afterwards (with six screenshots);
+- the theme switch;
+- every button at least 44 px.
+
+It saves screenshots and a `result.txt` per size under `target/ui-smoke/`.
 
 ## Package for the desktop
 
@@ -138,13 +238,17 @@ flag that GraalVM no longer has.
 
 | Claim | Evidence |
 |---|---|
-| `mvn test` passes | 134 run, 0 failures, 1 skipped (the opt-in UI test), on JDK 25.0.3 |
-| App launches into Level 1; retiming changes congestion; PASS and FAIL stamps; retry; theme switch | UI smoke test, 40 of 40 checks at each of three window sizes, under Xvfb. Congestion index at 08:30 fell from 42.5 to 19.5 after retiming through the UI. |
-| Level 1 is winnable and is lost on default timings | `SolverTest` (headless): default timings score 57-58, the known-good retiming 77-78, pass mark 65. The UI smoke test repeats the win through the real buttons (77, PASS) and loses a second week with old timings plus a risky roundabout (54, FAIL). |
+| `mvn test` passes | 176 run, 0 failures, 1 skipped (the opt-in UI test), on JDK 25.0.3 |
+| App launches into Contract 1; retiming changes congestion; RENEWED and NOT RENEWED stamps; next contract; retry; theme switch | UI smoke test, 91 of 91 checks at each of three window sizes, under Xvfb. |
+| Contract 1's guided tour covers every tool and readout, costs nothing and puts the screen back | UI smoke test at each size walks all 28 stops from TAKE THE TOUR, checks each target is on screen and not under the card, and checks speed, selection and drafts afterwards; `docs/evidence/tour-favorability-phone.png`, `tour-cycle-length-desktop.png`. Not checked: reading the text on a real phone. |
+| Speeds and frame rate | The UI smoke test measures 12 ticks in 2 s at 1x and 48 at 4x. While running the map repaints about 62 times a second (cars drawn between ticks); paused, 10. |
+| Contract 1 is winnable and is lost on default timings | `SolverTest` (headless): default timings score 57-58, the known-good retiming 77-78, pass mark 65. The UI smoke test repeats the win through the real buttons (77, RENEWED) and loses a second week with old timings plus a risky roundabout (54, NOT RENEWED). |
+| Contract 2 is renewed by a real fix and not by doing nothing | Headless, 8 seeds, pass mark 58, crash limit 7.0 a year: nothing scores 48-53 at 14.2 crashes a year; a roundabout 63-69 at 4.1; realignment plus the safety upgrade 58-64 at 6.2; the safety upgrade alone 52-59 at 11.4, and realignment alone 54-61 at 7.8, both not renewed on crashes. The UI smoke test orders the roundabout through the buttons and is renewed at 68. |
+| Contract 2's demonstration crash plays out as described | `CrashSceneTest` and `SceneModelTest` (headless), and the UI smoke test's six scene screenshots at each size; `docs/evidence/desktop-contract-2-crash.png`, `desktop-contract-2-scene-police.png`, `desktop-contract-2-scene-tow.png`. In the default run: crash MON 06:47, police 06:57, tow truck in place 07:17, cleared 07:22; about 20 vehicles queued each way on Route 74 when it reopens. All 13 seeds tried staged a collision between two cars already on the road. Not checked: the scene after the player retimes the signal in the first hour, and real-time play by hand. |
 | `mvn javafx:run` with options | Started on Xvfb with `--skip-briefing --theme=dark --size=800x360` and captured in play |
 | Desktop package runs | `mvn -Pdesktop package`, then the packaged launcher started on Xvfb and was captured on the briefing and in play |
 | Android builds | `mvn -Pandroid gluonfx:build gluonfx:package` succeeded; APK inspected (arm64-v8a `libsubstrate.so`, package `com.micharski.jerseytraffic`, level, manifest, skin and font data present in the image) |
-| Android runs | Installed on an Android 15 x86_64 emulator, which ran the arm64 binary through ARM translation. Briefing and Level 1 rendered; taps drove speed, steppers, four work orders, map selection and the theme switch; a swipe panned the map; no crash in about a minute. Rebuilt and rerun after the larger map, and again after the driving rewrite and wider lanes: play screen rendered with traffic moving, and `>` glided to the next intersection. Captures in `docs/evidence/android-emulator-*.png`. |
+| Android runs | Installed on an Android 15 x86_64 emulator, which ran the arm64 binary through ARM translation. Briefing and Level 1 rendered; taps drove speed, steppers, four work orders, map selection and the theme switch; a swipe panned the map; no crash in about a minute. Rebuilt and rerun after the larger map, again after the driving rewrite and wider lanes (play screen rendered with traffic moving, `>` glided to the next intersection), and again after the to-scale roads (curbs, markings, jughandle STOP signs and traffic rendered on the play screen). Rebuilt and rerun after the contracts change: the briefing showed the contract picker, and Contract 2 rendered with the contract strip, the crash cell and the skewed Hollow Brook crossing. Rebuilt and rerun after the undivided road and the crash scene: Contract 2 played at 1x through the crash (the map closed in by itself; wrecks, flares, both officers and both police cars drawn, label reading POLICE DIRECTING TRAFFIC), then at 4x until 10:25 with the scene cleared and traffic normal; the game's process was still alive and logged no fatal exception. Captures in `docs/evidence/android-*.png` (`android-contract-2-skewed-crossing.png` predates the undivided road and still shows the median and jughandles). |
 
 Not verified: a physical Android device, a phone-sized Android screen (the emulator was a
 tablet), pinch-zoom on a real touchscreen, rotation, backgrounding and resuming, a release-signed
@@ -164,8 +268,9 @@ src/main/java/com/micharski/jerseytraffic/
   assets/   sprite manifest                                          (no JavaFX)
   app/      JavaFX: screens, canvas renderer, theme, sprites
 src/main/resources/com/micharski/jerseytraffic/
-  config/   sim.properties, congestion.properties, favorability.properties, measures.properties
-  levels/   level1.properties
+  config/   sim.properties, congestion.properties, favorability.properties, measures.properties,
+            safety.properties
+  levels/   contracts.properties, level1.properties, level2.properties
   skin/     palette.properties, skin.css
   assets/   manifest.csv, sprites/
   fonts/    Overpass Mono + OFL.txt
@@ -173,7 +278,8 @@ src/test/java/...   unit tests, SolverTest, UiSmoke, tools/Calibrate, tools/Gene
 ```
 
 Tuning lives in the `.properties` files; no recompile is needed to change the congestion
-formula and weights, favorability weights, measure costs and risks, demand curves, or the level.
+formula and weights, favorability weights, measure costs and risks, the crash model, demand
+curves, or a contract.
 `tools/Calibrate` (test tree) prints favorability for a set of strategies across seeds; run it
 after changing balance numbers.
 

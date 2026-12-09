@@ -49,10 +49,11 @@ class LevelTest {
     }
 
     @Test
-    void aSessionFitsInTwentyToThirtyMinutesAtNormalSpeed() {
+    void aSessionFitsInTwentyToThirtyMinutesAtTwoX() {
+        // 1x was halved on request (DECISIONS.md item 13): the brief's 20-30 minutes now holds at 2x.
         SimConfig cfg = SimConfig.load();
         double ticks = level.durationClockHours() * cfg.secondsPerClockHour();
-        double minutesAtOneX = ticks / PlaySpeed.TICKS_PER_SECOND_AT_1X / 60.0;
-        assertTrue(minutesAtOneX >= 20 && minutesAtOneX <= 30, "1x session length was " + minutesAtOneX + " min");
+        double minutesAtTwoX = ticks / (PlaySpeed.TICKS_PER_SECOND_AT_1X * PlaySpeed.X2.multiplier()) / 60.0;
+        assertTrue(minutesAtTwoX >= 20 && minutesAtTwoX <= 30, "2x session length was " + minutesAtTwoX + " min");
     }
 }

@@ -14,7 +14,12 @@ package com.micharski.jerseytraffic.game;
 public record Revision(int number, long tick, String when, Kind kind, String text, double amount) {
 
     /** Category of a revision-table entry. */
-    public enum Kind { WORK_ORDER, MEASURE, COMPLETION, COST_OVERRUN, PUSHBACK, NOTE }
+    public enum Kind { WORK_ORDER, MEASURE, COMPLETION, COST_OVERRUN, PUSHBACK, NOTE, CRASH, RENEWAL }
+
+    /** Entries printed in red: money lost, opposition, crashes. */
+    public boolean bad() {
+        return kind == Kind.COST_OVERRUN || kind == Kind.PUSHBACK || kind == Kind.CRASH;
+    }
 
     /** Revision letters as on a drawing: A, B, ... Z, AA, AB ... */
     public String letter() {

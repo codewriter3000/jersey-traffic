@@ -105,13 +105,22 @@ public final class Sprites {
      */
     public void draw(GraphicsContext gc, String name, int frame, ThemeMode mode, double cx, double cy,
                      double width, double rotationDeg) {
+        Sprite spec = spec(name);
+        draw(gc, name, frame, mode, cx, cy, width, width * spec.frameHeight() / spec.frameWidth(), rotationDeg);
+    }
+
+    /**
+     * Draws one frame centred on a point, stretched to a given size: vehicles are drawn at their
+     * true length and width whatever the art's proportions.
+     */
+    public void draw(GraphicsContext gc, String name, int frame, ThemeMode mode, double cx, double cy,
+                     double width, double height, double rotationDeg) {
         Sheet s = sheets.get(name);
         if (s == null) {
             throw new IllegalArgumentException("no sprite '" + name + "'");
         }
         Sprite spec = s.spec();
         int f = Math.max(0, Math.min(spec.frames() - 1, frame));
-        double height = width * spec.frameHeight() / spec.frameWidth();
         Image image = mode == ThemeMode.DARK ? s.dark() : s.light();
         gc.save();
         gc.translate(cx, cy);

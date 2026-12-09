@@ -36,6 +36,7 @@ final class Stepper extends HBox {
         setAlignment(Pos.CENTER);
         setSpacing(6);
         getStyleClass().add("jt-block");
+        setId(id);
     }
 
     private static void wire(Button button, Runnable step) {

@@ -4,6 +4,7 @@ import com.micharski.jerseytraffic.assets.AssetManifest.Sprite;
 import com.micharski.jerseytraffic.assets.SpriteNames;
 import com.micharski.jerseytraffic.game.Favorability;
 import com.micharski.jerseytraffic.game.Level;
+import com.micharski.jerseytraffic.game.Renewal;
 import com.micharski.jerseytraffic.game.ReportCard;
 import com.micharski.jerseytraffic.game.Revision;
 import com.micharski.jerseytraffic.sim.DayPeriod;
@@ -25,8 +26,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The report card. The favorability score sits in a title block and the PASS or FAIL rubber
- * stamp lands on top of it as a short flipbook animation. No stars, by design.
+ * The report card. The favorability score sits in a title block and the RENEWED or NOT RENEWED
+ * rubber stamp lands on top of it as a short flipbook animation; the renewal terms are listed
+ * under it, each met or not. No stars, by design.
  */
 final class ReportScreen implements Screen {
 
@@ -43,7 +45,8 @@ final class ReportScreen implements Screen {
     private long firstFlip = -1;
     private long flip;
 
-    ReportScreen(JerseyTrafficApp app, Level level, ReportCard card, Favorability.Config weights) {
+    ReportScreen(JerseyTrafficApp app, Level level, ReportCard card) {
+        Favorability.Config weights = card.weights();
         this.theme = app.theme();
         this.sprites = app.sprites();
         this.card = card;
@@ -62,13 +65,43 @@ final class ReportScreen implements Screen {
                 periodRow(DayPeriod.AM_RUSH), periodRow(DayPeriod.MIDDAY), periodRow(DayPeriod.PM_RUSH),
                 periodRow(DayPeriod.OVERNIGHT)};
 
+        List<String[]> termRows = new ArrayList<>();
+        List<Integer> missed = new ArrayList<>();
+        termRows.add(new String[] {"RENEWAL TERMS", "REQUIRED", "AT CLOSE", ""});
+        for (Renewal.Term t : card.renewal().terms()) {
+            if (!t.met()) {
+                missed.add(termRows.size());
+            }
+            termRows.add(new String[] {t.label(), t.required(), t.actual(), t.met() ? "MET" : "NOT MET"});
+        }
+        termRows.add(new String[] {card.passed() ? "CONTRACT RENEWED" : "CONTRACT NOT RENEWED", "", "", ""});
+        if (!card.passed()) {
+            missed.add(termRows.size() - 1);
+        }
+
         Favorability.Scores s = card.scores();
-        String[][] score = {
-                {"FAVORABILITY MAKE-UP", "WEIGHT", "SCORE"},
-                {"CONGESTION RELIEF", pct(weights.weightCongestion()), num(s.congestion())},
-                {"SPENDING", pct(weights.weightSpend()), num(s.spend())},
-                {"DISTRICT FIT OF MEASURES", pct(weights.weightDemographics()), num(s.demographics())},
-                {"TICKETING", pct(weights.weightTickets()), num(s.tickets())}};
+        List<String[]> scoreRows = new ArrayList<>();
+        scoreRows.add(new String[] {"FAVORABILITY MAKE-UP", "WEIGHT", "SCORE"});
+        scoreRows.add(new String[] {"CONGESTION RELIEF", pct(weights.weightCongestion()), num(s.congestion())});
+        scoreRows.add(new String[] {"SPENDING", pct(weights.weightSpend()), num(s.spend())});
+        scoreRows.add(new String[] {"DISTRICT FIT OF MEASURES", pct(weights.weightDemographics()), num(s.demographics())});
+        scoreRows.add(new String[] {"TICKETING", pct(weights.weightTickets()), num(s.tickets())});
+        if (weights.weightSafety() > 0) {
+            scoreRows.add(new String[] {"SAFETY", pct(weights.weightSafety()), num(s.safety())});
+        }
+        String[][] score = scoreRows.toArray(new String[0][]);
+
+        String[][] safety = null;
+        if (card.safetyModel()) {
+            String where = level.crashSite() >= 0
+                    ? level.corridor().intersections().get(level.crashSite()).name() : "THE CORRIDOR";
+            safety = new String[][] {
+                    {"SAFETY", "START", "CLOSE"},
+                    {"PREDICTED CRASHES A YEAR, " + where, String.format("%.1f", card.crashesBefore()),
+                            String.format("%.1f", card.crashesAfter())},
+                    {"CRASHES DURING THE CONTRACT", "", String.valueOf(card.crashCount())},
+                    {"  OF WHICH WITH INJURIES", "", String.valueOf(card.injuryCrashes())}};
+        }
 
         String[][] money = {
                 {"LEDGER", "AMOUNT"},
@@ -81,7 +114,7 @@ final class ReportScreen implements Screen {
         List<Integer> red = new ArrayList<>();
         revs.add(new String[] {"REVISION", "REV", "AMOUNT"});
         for (Revision r : card.revisions()) {
-            if (r.kind() == Revision.Kind.COST_OVERRUN || r.kind() == Revision.Kind.PUSHBACK) {
+            if (r.bad()) {
                 red.add(revs.size());
             }
             revs.add(new String[] {r.when() + "  " + r.text(), r.letter(),
@@ -92,7 +125,13 @@ final class ReportScreen implements Screen {
         }
         int[] redRows = red.stream().mapToInt(Integer::intValue).toArray();
 
-        VBox sheet = new VBox(8, scorePane, Sheet.table(traffic), Sheet.table(score), Sheet.table(money),
+        VBox sheet = new VBox(8, scorePane,
+                Sheet.table(termRows.toArray(new String[0][]), missed.stream().mapToInt(Integer::intValue).toArray()),
+                Sheet.table(traffic));
+        if (safety != null) {
+            sheet.getChildren().add(Sheet.table(safety));
+        }
+        sheet.getChildren().addAll(Sheet.table(score), Sheet.table(money),
                 Sheet.table(revs.toArray(new String[0][]), redRows));
         sheet.setPadding(new Insets(12));
         sheet.setMaxWidth(760);
@@ -101,9 +140,8 @@ final class ReportScreen implements Screen {
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
 
-        Button retry = new Button("RETRY");
+        Button retry = new Button(card.passed() ? "REPLAY" : "RETRY");
         retry.setId("retry");
-        retry.getStyleClass().add("jt-primary");
         retry.setOnAction(e -> app.startLevel());
         Button briefing = new Button("BRIEFING");
         briefing.setId("briefing");
@@ -111,6 +149,15 @@ final class ReportScreen implements Screen {
         themeButton.setId("theme");
         themeButton.setOnAction(e -> app.toggleTheme());
         HBox footer = new HBox(8, retry, briefing, grow(), themeButton);
+        if (card.passed() && !level.next().isEmpty()) {
+            Button next = new Button("NEXT CONTRACT");
+            next.setId("next-contract");
+            next.getStyleClass().add("jt-primary");
+            next.setOnAction(e -> app.openContract(level.next()));
+            footer.getChildren().add(0, next);
+        } else {
+            retry.getStyleClass().add("jt-primary");
+        }
         footer.getStyleClass().add("jt-footer");
         root.setCenter(scroll);
         root.setBottom(footer);
@@ -189,7 +236,7 @@ final class ReportScreen implements Screen {
         gc.setTextAlign(TextAlignment.LEFT);
         gc.setFill(theme.color("ink_soft"));
         gc.setFont(theme.font(9.5));
-        gc.fillText("REPORT CARD   CONTRACT " + level.contract(), 12, 14);
+        gc.fillText("REPORT CARD   " + level.contractLabel(), 12, 14);
         gc.setFill(theme.color("ink"));
         gc.setFont(theme.bold(w < 420 ? 13 : 16));
         gc.fillText(level.title(), 12, 31);
@@ -209,8 +256,15 @@ final class ReportScreen implements Screen {
         // Dimension line across the bottom strip: the pass mark against the score.
         gc.setFill(theme.color("ink"));
         gc.setFont(theme.bold(11));
-        gc.fillText("PASS MARK " + card.passMark() + "   SCORED " + card.favorability() + "   "
-                + (card.passed() ? "ACCEPTED" : "REJECTED - RETRY"), 12, h - 15);
+        Renewal.Term miss = card.renewal().firstShortfall();
+        String verdict = card.passed() ? "CONTRACT RENEWED"
+                : "NOT RENEWED: " + (miss == null ? "" : miss.shortfall());
+        String line = "PASS MARK " + card.passMark() + "   SCORED " + card.favorability() + "   " + verdict;
+        if (line.length() * 11 * 0.62 > w - 20) {
+            line = verdict;
+        }
+        gc.setFill(theme.color(card.passed() ? "green" : "red"));
+        gc.fillText(line, 12, h - 15);
 
         double t = stampSeconds();
         if (t >= 0) {

@@ -57,6 +57,14 @@ public final class FixedStepClock {
         return stepSeconds;
     }
 
+    /**
+     * How far real time has run into the next step, from 0 (a step just fired) up to but not
+     * including 1. Drawing uses it to place moving things between the last two steps.
+     */
+    public double fraction() {
+        return Math.max(0, Math.min(0.999, accumulator / stepSeconds));
+    }
+
     public void reset() {
         accumulator = 0;
         totalSteps = 0;
