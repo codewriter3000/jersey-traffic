@@ -85,6 +85,29 @@
     -fx-text-alignment: left;
 }
 
+/* Road editor: the buttons of the stage grid, as small as a finger allows. */
+.jt-root .button.jt-mini {
+    -fx-padding: 2 3 2 3;
+    -fx-font-size: 12px;
+}
+
+/* A movement that has green in a stage. */
+.jt-root .button.jt-go {
+    -fx-background-color: -jt-green;
+    -fx-border-color: -jt-green;
+    -fx-text-fill: -jt-paper;
+}
+
+/* A movement with no signal group of its own: it follows its through traffic. */
+.jt-root .button.jt-follows {
+    -fx-opacity: 0.45;
+    -fx-border-color: -jt-ink-faint;
+}
+
+.jt-root .button.jt-follows.jt-go {
+    -fx-text-fill: -jt-paper;
+}
+
 /* ------------------------------------------------------------------ text */
 
 .jt-title {

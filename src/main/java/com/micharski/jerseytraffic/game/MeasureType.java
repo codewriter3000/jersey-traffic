@@ -8,7 +8,9 @@ public enum MeasureType {
     PHOTO_ENFORCEMENT("RED-LIGHT CAMERAS"),
     BIKE_LANE("BIKE LANE"),
     REALIGNMENT("REALIGN CROSS STREET"),
-    SAFETY_UPGRADE("SIGNAL SAFETY UPGRADE");
+    SAFETY_UPGRADE("SIGNAL SAFETY UPGRADE"),
+    /** Rebuild an intersection to the player's own design; priced from the changes ({@link DesignPricing}). */
+    REBUILD("REBUILD INTERSECTION");
 
     private final String label;
 

@@ -1,5 +1,6 @@
 package com.micharski.jerseytraffic.game;
 
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
 import com.micharski.jerseytraffic.sim.SignalPlan;
 
 /**
@@ -19,6 +20,10 @@ public sealed interface GameCommand {
 
     /** Take red-light cameras back down. */
     record RemoveCameras(int intersection) implements GameCommand {
+    }
+
+    /** Rebuild an intersection to a new layout and phasing (routes the player can rebuild only). */
+    record Redesign(int intersection, IntersectionDesign design) implements GameCommand {
     }
 
     /** Outcome of submitting a command. */

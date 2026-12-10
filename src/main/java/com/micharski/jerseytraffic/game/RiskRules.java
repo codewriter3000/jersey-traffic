@@ -78,8 +78,10 @@ public final class RiskRules {
     private final double incomeCeiling;
     private final double severityMargin;
     private final double constructionCapacityFactor;
+    private final DesignPricing designPricing;
 
     private RiskRules(Props p) {
+        this.designPricing = DesignPricing.from(p);
         this.incomeFloor = p.number("income.floor");
         this.incomeCeiling = p.number("income.ceiling");
         this.severityMargin = p.number("severityMargin");
@@ -113,6 +115,11 @@ public final class RiskRules {
 
     public Rule rule(MeasureType type) {
         return rules.get(type);
+    }
+
+    /** Item prices for rebuilding an intersection to the player's design. */
+    public DesignPricing designPricing() {
+        return designPricing;
     }
 
     public double constructionCapacityFactor() {

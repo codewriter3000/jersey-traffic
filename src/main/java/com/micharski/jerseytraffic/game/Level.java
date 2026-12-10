@@ -4,6 +4,9 @@ import com.micharski.jerseytraffic.sim.CorridorSpec;
 import com.micharski.jerseytraffic.sim.CorridorSpec.IntersectionSpec;
 import com.micharski.jerseytraffic.sim.Curve;
 import com.micharski.jerseytraffic.sim.DayPeriod;
+import com.micharski.jerseytraffic.sim.Direction;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 import com.micharski.jerseytraffic.sim.SignalPlan;
 import com.micharski.jerseytraffic.util.Props;
 
@@ -89,6 +92,7 @@ public record Level(
             curves.put(period, Curve.parse(p.list("curve." + period.key())));
         }
 
+        boolean flushMedian = p.bool("route.flushMedian", false);
         int count = p.integer("intersections");
         List<IntersectionSpec> specs = new ArrayList<>();
         List<String> districtIds = new ArrayList<>();
@@ -111,7 +115,8 @@ public record Level(
                     p.number(k + "share.crossToWest"),
                     p.numbers(k + "cross.northbound"),
                     p.numbers(k + "cross.southbound"),
-                    p.number(k + "skewDeg", 0)));
+                    p.number(k + "skewDeg", 0),
+                    flushMedian ? design(p, k) : null));
             String districtId = p.string(k + "district");
             if (districts.stream().noneMatch(d -> d.id().equals(districtId))) {
                 throw new IllegalStateException(p.source() + ": unknown district '" + districtId + "'");
@@ -130,8 +135,9 @@ public record Level(
                 curves,
                 p.numbers("demand.eastbound"),
                 p.numbers("demand.westbound"),
-                p.bool("route.divided", true),
-                p.bool("route.jughandles", true));
+                p.bool("route.divided", !flushMedian),
+                p.bool("route.jughandles", !flushMedian),
+                flushMedian);
 
         Favorability.Weights weights = null;
         if (p.has("favorability.weight.congestion")) {
@@ -178,6 +184,33 @@ public record Level(
                 p.number("renewal.maxCrashesPerYear", Double.MAX_VALUE),
                 incidentSite,
                 p.number("incident.withinMinutes", 60));
+    }
+
+    /**
+     * The layout an intersection starts with on a route the player can rebuild: the plain one
+     * ({@link IntersectionDesign#standard}) unless the level file says otherwise, approach by
+     * approach, e.g. {@code intersection.3.eb.lanes = 1} or {@code intersection.2.wb.leftBay = 20}.
+     */
+    private static IntersectionDesign design(Props p, String k) {
+        IntersectionDesign design = IntersectionDesign.standard(p.integer(k + "mainLanes"), p.integer(k + "crossLanes"));
+        for (Direction d : Direction.values()) {
+            String a = k + d.name().toLowerCase(java.util.Locale.ROOT) + ".";
+            ApproachDesign was = design.approach(d);
+            ApproachDesign now = new ApproachDesign(
+                    p.integer(a + "lanes", was.lanes()),
+                    p.integer(a + "leftBay", was.leftBayM()),
+                    p.integer(a + "rightBay", was.rightBayM()),
+                    p.bool(a + "slip", was.slip()),
+                    IntersectionDesign.LeftHead.valueOf(p.string(a + "leftHead", was.leftHead().name())),
+                    IntersectionDesign.RightHead.valueOf(p.string(a + "rightHead", was.rightHead().name())));
+            design = design.with(d, now);
+        }
+        return design;
+    }
+
+    /** True if the player can redraw this contract's intersections (Contract 3 on). */
+    public boolean editing() {
+        return corridor.designed() && offeredMeasures.contains(MeasureType.REBUILD);
     }
 
     /** "CONTRACT 2  DOT-74-1188" */

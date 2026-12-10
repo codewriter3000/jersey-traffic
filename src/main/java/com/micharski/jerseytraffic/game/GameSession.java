@@ -2,12 +2,15 @@ package com.micharski.jerseytraffic.game;
 
 import com.micharski.jerseytraffic.game.GameCommand.Build;
 import com.micharski.jerseytraffic.game.GameCommand.Logged;
+import com.micharski.jerseytraffic.game.GameCommand.Redesign;
 import com.micharski.jerseytraffic.game.GameCommand.RemoveCameras;
 import com.micharski.jerseytraffic.game.GameCommand.Result;
 import com.micharski.jerseytraffic.game.GameCommand.Retime;
 import com.micharski.jerseytraffic.game.ext.Extensions;
 import com.micharski.jerseytraffic.sim.Bucket;
+import com.micharski.jerseytraffic.sim.Direction;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
 import com.micharski.jerseytraffic.sim.Rng;
 import com.micharski.jerseytraffic.sim.SignalPlan;
 import com.micharski.jerseytraffic.sim.Scene;
@@ -56,7 +59,10 @@ public final class GameSession {
         /** A crash scene is slowing discharge here. */
         boolean crashBlocked;
         MeasureType underConstruction;
+        long startTick;
         long completionTick;
+        /** The layout a rebuild is building; in the field when the work zone clears. */
+        IntersectionDesign pendingDesign;
         double pendingOverrun;
         long pushbackTick = -1;
         double pendingPushbackPoints;
@@ -232,6 +238,8 @@ public final class GameSession {
                     sim.setSkewDeg(i, 0);
                 } else if (done == MeasureType.SAFETY_UPGRADE) {
                     s.upgraded = true;
+                } else if (done == MeasureType.REBUILD) {
+                    openRebuild(i, s);
                 }
                 log(Revision.Kind.COMPLETION, done.label() + " OPENED AT " + siteName(i), 0);
                 if (s.pendingOverrun > 0) {
@@ -242,6 +250,32 @@ public final class GameSession {
                 }
                 refreshScores();
             }
+        }
+    }
+
+    /** Puts a finished rebuild into the field. */
+    private void openRebuild(int i, Site s) {
+        IntersectionDesign design = s.pendingDesign;
+        s.pendingDesign = null;
+        SignalPlan plan = sim.plan(i);
+        // Nothing can be retimed in a work zone, so the plan the design was checked against still
+        // stands; this only guards a design ordered through some other path.
+        SignalPlan fits = plan;
+        while (!sim.designProblems(i, design).isEmpty() && fits.cycleSeconds() < config.sim().maxCycleSeconds()) {
+            fits = new SignalPlan(fits.cycleSeconds() + 5, fits.mainSplit(), fits.offsetSeconds());
+            if (fits.isValid(config.sim())) {
+                sim.setPlan(i, fits);
+            }
+        }
+        if (!fits.equals(plan)) {
+            log(Revision.Kind.NOTE, "CYCLE AT " + siteName(i) + " LENGTHENED TO " + sim.plan(i).cycleSeconds()
+                    + "s TO FIT THE NEW STAGES", 0);
+        }
+        if (sim.designProblems(i, design).isEmpty()) {
+            sim.setDesign(i, design);
+        } else {
+            log(Revision.Kind.NOTE, "REBUILD AT " + siteName(i) + " COULD NOT OPEN: "
+                    + sim.designProblems(i, design).get(0), 0);
         }
     }
 
@@ -398,6 +432,8 @@ public final class GameSession {
             result = build(b.type(), b.intersection());
         } else if (command instanceof RemoveCameras c) {
             result = removeCameras(c.intersection());
+        } else if (command instanceof Redesign d) {
+            result = redesign(d.intersection(), d.design());
         } else {
             result = Result.rejected("Unknown command.");
         }
@@ -419,6 +455,10 @@ public final class GameSession {
         if (!plan.isValid(config.sim())) {
             return Result.rejected("Timing is outside the allowed limits.");
         }
+        if (!sim.planValid(i, plan)) {
+            return Result.rejected("That cycle is too short for the signal's " + sim.design(i).stages().size()
+                    + " stages.");
+        }
         if (plan.equals(sim.plan(i))) {
             return Result.rejected("That is already the timing in the field.");
         }
@@ -435,6 +475,9 @@ public final class GameSession {
         }
         if (type == MeasureType.SIGNAL_RETIMING) {
             return Result.rejected("Retiming needs a signal plan.");
+        }
+        if (type == MeasureType.REBUILD) {
+            return Result.rejected("A rebuild needs a design.");
         }
         MeasureOption option = option(type, i);
         if (!option.canOrder()) {
@@ -462,11 +505,183 @@ public final class GameSession {
             s.cameras = true;
         } else {
             s.underConstruction = type;
+            s.startTick = sessionTick;
             s.completionTick = sessionTick + buildTicks;
             s.pendingOverrun = outcome.extraCost();
             updateCapacity(i);
         }
         return Result.ok(type.label() + " ordered.");
+    }
+
+    /**
+     * What a rebuild to {@code design} would cost here, item by item; a quote with no lines if the
+     * design is what is already in the field. Null on a route that cannot be rebuilt.
+     */
+    public DesignPricing.Quote quote(int i, IntersectionDesign design) {
+        IntersectionDesign now = sim.design(i);
+        if (now == null) {
+            return null;
+        }
+        DesignPricing.Quote q = config.risk().designPricing().quote(now, design,
+                level.corridor().approachLengthsM(i), config.risk().rule(MeasureType.REBUILD).cost());
+        double price = extensions.procurement().price(MeasureType.REBUILD, level.districtOf(i), q.total());
+        return price == q.total() ? q : new DesignPricing.Quote(q.lines(), price, q.construction());
+    }
+
+    /**
+     * Why a rebuild to {@code design} cannot be ordered here now, in words for the player; empty
+     * if it can.
+     */
+    public List<String> redesignProblems(int i, IntersectionDesign design) {
+        if (sim.design(i) == null) {
+            return List.of("This intersection cannot be rebuilt.");
+        }
+        MeasureOption option = option(MeasureType.REBUILD, i);
+        if (!option.canOrder()) {
+            return List.of(option.reason());
+        }
+        List<String> problems = new ArrayList<>(sim.designProblems(i, design));
+        if (!problems.isEmpty()) {
+            return problems;
+        }
+        DesignPricing.Quote q = quote(i, design);
+        if (q.nothing()) {
+            return List.of("Nothing to build: this is the layout in the field.");
+        }
+        if (!extensions.financing().canFund(ledger, q.total())) {
+            return List.of("Not enough money left.");
+        }
+        return List.of();
+    }
+
+    private Result redesign(int i, IntersectionDesign design) {
+        if (i < 0 || i >= sites.length) {
+            return Result.rejected("No such intersection.");
+        }
+        if (design == null) {
+            return Result.rejected("A rebuild needs a design.");
+        }
+        List<String> problems = redesignProblems(i, design);
+        if (!problems.isEmpty()) {
+            return Result.rejected(problems.get(0));
+        }
+        IntersectionDesign target = design.normalized();
+        DesignPricing.Quote q = quote(i, target);
+        Site s = sites[i];
+        s.ordersPlaced++;
+        if (!q.construction()) {
+            sim.setDesign(i, target);
+            ledger.charge(sessionTick, "Signal phasing, " + siteName(i), q.total());
+            log(Revision.Kind.WORK_ORDER, "REPHASE " + siteName(i) + ": " + target.stages().size() + " STAGES",
+                    q.total());
+            return Result.ok("Phasing work order issued.");
+        }
+        ledger.charge(sessionTick, MeasureType.REBUILD.label() + ", " + siteName(i), q.total());
+        log(Revision.Kind.MEASURE, MeasureType.REBUILD.label() + " ORDERED AT " + siteName(i) + ": "
+                + summary(q), q.total());
+        s.underConstruction = MeasureType.REBUILD;
+        s.pendingDesign = target;
+        s.startTick = sessionTick;
+        s.completionTick = sessionTick
+                + clock.ticksForClockHours(config.risk().rule(MeasureType.REBUILD).buildClockHours());
+        s.pendingOverrun = 0;
+        updateCapacity(i);
+        return Result.ok("Rebuild ordered: 24 hours of construction.");
+    }
+
+    /**
+     * The road as it would stand once a measure ordered at an intersection opened, to draw a
+     * preview from: an empty copy that cannot be run. Null if the measure leaves the road layout
+     * as it is.
+     */
+    public FlowSimulation previewOf(MeasureType type, int i) {
+        if (i < 0 || i >= sites.length || type == null) {
+            return null;
+        }
+        boolean roundabout = sim.control(i) == FlowSimulation.Control.ROUNDABOUT;
+        FlowSimulation copy;
+        switch (type) {
+            case ROUNDABOUT -> {
+                if (roundabout) {
+                    return null;
+                }
+                copy = sim.drawingCopy();
+                copy.setSkewDeg(i, 0);
+                copy.setControl(i, FlowSimulation.Control.ROUNDABOUT);
+            }
+            case ROAD_WIDENING -> {
+                int lanes = level.corridor().intersections().get(i).mainLanes() + 1;
+                if (sites[i].widened || sim.approach(i, Direction.EB).lanes() >= lanes) {
+                    return null;
+                }
+                copy = sim.drawingCopy();
+                if (copy.design(i) != null) {
+                    IntersectionDesign d = copy.design(i);
+                    copy.sketchDesign(i, d.with(Direction.EB, d.eb().withLanes(lanes))
+                            .with(Direction.WB, d.wb().withLanes(lanes)));
+                } else {
+                    copy.setMainLanes(i, lanes);
+                }
+            }
+            case REALIGNMENT -> {
+                if (sim.skewDeg(i) == 0) {
+                    return null;
+                }
+                copy = sim.drawingCopy();
+                copy.setSkewDeg(i, 0);
+            }
+            default -> {
+                return null;
+            }
+        }
+        return copy;
+    }
+
+    /**
+     * The road as it would stand with an intersection rebuilt to a design, to draw a draft from:
+     * an empty copy that cannot be run. The design need not be finished (its phasing is not
+     * checked). Null on a route that cannot be rebuilt.
+     */
+    public FlowSimulation previewOf(int i, IntersectionDesign design) {
+        if (i < 0 || i >= sites.length || design == null || sim.design(i) == null) {
+            return null;
+        }
+        FlowSimulation copy = sim.drawingCopy();
+        copy.sketchDesign(i, design);
+        return copy;
+    }
+
+    /**
+     * The road as it would stand with several intersections rebuilt at once, to draw the road
+     * editor's drafts from: {@code designs[i]} is the draft for intersection {@code i}, or null
+     * to leave it as it is. An empty copy that cannot be run; null on a route that cannot be rebuilt.
+     */
+    public FlowSimulation previewOf(IntersectionDesign[] designs) {
+        if (designs == null || designs.length != sites.length || !level.corridor().designed()) {
+            return null;
+        }
+        FlowSimulation copy = sim.drawingCopy();
+        for (int i = 0; i < designs.length; i++) {
+            if (designs[i] != null && copy.design(i) != null) {
+                copy.sketchDesign(i, designs[i]);
+            }
+        }
+        return copy;
+    }
+
+    /** "EB: ADD 1 LANE (540 m); EB: SLIP LANE" */
+    private static String summary(DesignPricing.Quote q) {
+        StringBuilder b = new StringBuilder();
+        for (DesignPricing.Line l : q.lines()) {
+            if (l.text().startsWith("MOBILISATION")) {
+                continue;
+            }
+            if (b.length() > 0) {
+                b.append("; ");
+            }
+            b.append(l.text());
+        }
+        return b.toString();
     }
 
     private Result removeCameras(int i) {
@@ -509,6 +724,8 @@ public final class GameSession {
             blocked = "Needs a signal.";
         } else if (type == MeasureType.SAFETY_UPGRADE && s.upgraded) {
             blocked = "Already upgraded.";
+        } else if (type == MeasureType.REBUILD && sim.design(i) == null) {
+            blocked = "This route cannot be rebuilt.";
         } else if (!extensions.financing().canFund(ledger, cost)) {
             blocked = "Not enough money left.";
         }
@@ -731,6 +948,20 @@ public final class GameSession {
         Site s = sites[i];
         return s.underConstruction == null ? 0
                 : Math.max(0, (s.completionTick - sessionTick) / (double) config.sim().secondsPerClockHour());
+    }
+
+    /** The layout a rebuild is building at an intersection, or null when none is under way. */
+    public IntersectionDesign pendingDesign(int i) {
+        return sites[i].pendingDesign;
+    }
+
+    /** How far along the work zone at an intersection is, 0 to 1 (0 if none). */
+    public double constructionProgress(int i) {
+        Site s = sites[i];
+        if (s.underConstruction == null || s.completionTick <= s.startTick) {
+            return 0;
+        }
+        return Math.max(0, Math.min(1, (sessionTick - s.startTick) / (double) (s.completionTick - s.startTick)));
     }
 
     public List<Revision> revisions() {

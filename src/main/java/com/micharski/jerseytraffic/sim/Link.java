@@ -40,6 +40,13 @@ public final class Link {
     double smoothedOutRate;
     /** Vehicles this approach may discharge in the current tick. */
     double capacityThisTick;
+    /**
+     * At an intersection the player can rebuild: the queue of each lane group, indexed by
+     * {@link Turn} (left-turn bay, through lanes, right-turn bay or slip lane), and what each may
+     * discharge this tick. {@link #queue} is always their sum. Null on a fixed layout.
+     */
+    double[] groupQueue;
+    double[] groupCapacity;
 
     Link(int id, Kind kind, Direction direction, int intersection, double lengthM, int travelTicks, int lanes) {
         this.id = id;
@@ -122,6 +129,11 @@ public final class Link {
     /** Vehicles still travelling toward the stop line. */
     public double inTransit() {
         return inTransit;
+    }
+
+    /** Vehicles waiting in one lane group; 0 where the layout has no separate groups. */
+    public double groupQueue(Turn turn) {
+        return groupQueue == null ? 0 : groupQueue[turn.ordinal()];
     }
 
     public double occupancy() {

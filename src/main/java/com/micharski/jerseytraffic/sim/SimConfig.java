@@ -37,7 +37,14 @@ public record SimConfig(
         double sceneCrossFactor,
         int scenePoliceCycleSeconds,
         double scenePoliceMainSplit,
-        int sceneNoticeSeconds) {
+        int sceneNoticeSeconds,
+        double slipCapacityVph,
+        double turnLaneFactor,
+        double slipAccessMeters,
+        double sneakLeftFactor,
+        double gapQueueVehicles,
+        double sneakersPerCycle,
+        double sharedRightEquivalent) {
 
     public static final String RESOURCE = "config/sim.properties";
 
@@ -80,7 +87,14 @@ public record SimConfig(
                 p.number("scene.crossFactor"),
                 p.integer("scene.policeCycleSeconds"),
                 p.number("scene.policeMainSplit"),
-                p.integer("scene.noticeSeconds"));
+                p.integer("scene.noticeSeconds"),
+                p.number("design.slipCapacityVph", 1100),
+                p.number("design.turnLaneFactor", 0.85),
+                p.number("design.slipAccessMeters", 30),
+                p.number("design.sneakLeftFactor", 0.12),
+                p.number("design.gapQueueVehicles", 1),
+                p.number("design.sneakersPerCycle", 2),
+                p.number("design.sharedRightEquivalent", 1.6));
     }
 
     /** Lost time after each phase, seconds. */

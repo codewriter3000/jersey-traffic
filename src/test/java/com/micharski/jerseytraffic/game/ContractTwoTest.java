@@ -41,10 +41,11 @@ class ContractTwoTest {
 
     @Test
     void contractsAreOfferedInOrder() {
-        assertEquals(List.of("level1", "level2"), Level.catalog());
+        assertEquals(List.of("level1", "level2", "level3"), Level.catalog());
         assertEquals("level2", Level.load("level1").next());
         assertEquals(2, level.number());
-        assertTrue(level.next().isEmpty(), "Contract 2 is the last one");
+        assertEquals("level3", level.next());
+        assertFalse(level.editing(), "the road editor opens with Contract 3");
     }
 
     @Test

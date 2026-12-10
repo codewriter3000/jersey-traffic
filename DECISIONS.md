@@ -579,3 +579,141 @@ reverse, so none of it was held for sign-off; the two that deserve a second look
       and the speed would dip below 1x. The time is shortened instead so that `A` = 0.
     - **Interrupting.** Any speed button (or the tour opening) stops a fast forward where it
       is. Pressing fast forward again while one runs does nothing.
+
+## Contract 3, the road editor and previews
+
+48. **Contract 3 is Route 58, Halsey to Port Arden** (asked for; `levels/level3.properties`).
+    Five signals on an old four-lane road with a painted (flush) median. It has three faults
+    and each needs a different tool:
+    - **The signals are out of step:** cycles of 60, 90, 70, 80 and 100 s, offsets that match
+      nothing. Retiming them to one cycle is the first step and the cheapest.
+    - **Mill Lane is a pinch:** one lane each way where the rest of the road has two.
+    - **Ferry Rd has heavy left turns and no left-turn lane; Depot Rd sends trucks round one
+      corner.** The other four intersections already have short (30 m) left-turn bays in the
+      median, so Ferry Rd stands out on the map as the one without.
+    - **Balance** (pass mark 70, budget $3.0M, 8 seeds, `tools/Calibrate3`): as built 34;
+      signals in step and nothing else 39; the three rebuilds without retiming 57-58; in step
+      plus the Mill Lane lanes 44-45; in step, Mill Lane and Ferry Rd's left-turn lanes 69-70
+      (on the line: renewed on some seeds); all of it with the Depot Rd slip lane 77-78. So
+      the answer is what was asked for: sync, lanes, and "maybe even a slip lane", which is
+      the margin. A green arrow at Ferry Rd is optional: bays alone score the same.
+    - **REVIEW:** it follows Contract 2 (`next = level3` there) and has no successor.
+49. **What a design is** (`sim/IntersectionDesign`). Per approach: through lanes, a left-turn
+    bay and a right-turn bay (length in metres), a slip lane, the head over the left turn
+    (shared, doghouse, flashing yellow arrow, protected-only arrows) and over the right turn
+    (shared, right arrow). Per signal: up to six stages, each a set of the twelve movements
+    (four approaches by left, through, right) that have green together, with a share of the
+    green. The cycle, split and offset stay on the TIMING tab: state-route stages divide the
+    main-street part of the cycle by their shares, cross-street stages the rest.
+    - **Only the state route's lanes and bays can be changed.** Cross streets keep their lanes
+      and the left-turn lane they have; they can get slip lanes, heads and stages. Rebuilding
+      a side street is a different job with different owners, and the puzzle does not need it.
+    - **A through lane runs the whole approach,** from the intersection before. It is priced by
+      length ($70K per 100 m), which is why Mill Lane's two lanes are the dear part.
+    - **Right turn on red is not modelled.** A right turn waits for its green unless it has a
+      slip lane; that is what makes the slip lane worth its $180K.
+50. **Traffic model for designed intersections** (`sim/FlowSimulation.designedCapacities`,
+    `config/sim.properties` `design.*`). Contracts 1 and 2 run the old code path untouched;
+    their numbers did not move (SolverTest, ContractTwoTest unchanged).
+    - **Left turns that give way** move only when oncoming traffic lets them: none while the
+      oncoming queue is discharging, at a quarter of a lane's rate once it has cleared, and two
+      "sneakers" on the yellow. The first version let them trickle through a discharging queue,
+      which no picture of real cars could match (the drawn queue ran to four times the model's).
+    - **Without a bay,** a waiting left-turner holds up everyone behind in the lane it shares;
+      the lane's capacity falls with the share of left-turners. A bay gets them out of the way;
+      a bay shorter than the queue beside it is partly cut off, and one that overflows blocks
+      the lane.
+    - **A lane drop** caps through capacity at the lanes of the road beyond the intersection
+      (Mill Lane upstream of a two-lane signal is still a one-lane road).
+    - **Right-turners sharing the kerb lane** count as 1.6 through vehicles each.
+51. **The road editor** (asked for; DESIGN tab, `app/DesignEditor`, `game/DesignEdits`). Only on
+    contracts whose level offers REBUILD (`Level.editing()`): Contract 3 on.
+    - **It edits a draft, drawn on the map in place of the live road,** under a banner. Traffic
+      is hidden and the clock stops while the tab is open (the speed it had comes back on
+      leaving). Each intersection keeps its own draft until confirmed or discarded.
+    - **LANES tool.** Tap the road between two intersections to add a through lane there; `-`
+      badges take one out (see 59, which replaced "tap a lane to take it out"). Round
+      grips sit at the stop line in the median and at the kerb: drag one back along the road
+      and a turn lane follows it (15 to 150 m, 5 m steps); drag it back to the stop line and
+      the lane is removed. **REVIEW:** "dragging can extend a new lane or delete it" is turn
+      lanes; a through lane is added or removed whole by a tap, because it runs to the next
+      intersection.
+    - **SLIP LANES tool.** Tap a corner to add or remove the slip lane round it.
+    - **SIGNALS tool.** Pick the head over each turn; build stages on a grid of L/T/R buttons
+      for each approach, with a share, UP and X on each stage, ADD A STAGE, and one-press
+      ADD LEFT-TURN PHASE (doghouse heads and a stage with both left turns, before their
+      through traffic). The map draws the picked stage as arrows through the box: green runs
+      free, dashed amber gives way.
+    - **Every map gesture has a panel control** (steppers and buttons at the usual 44 px), so
+      it works on a phone where lanes are a few pixels wide.
+    - **Edits keep a design buildable where they can:** a head with an arrow brings a bay; a
+      bay that goes takes its head; a protected-only head leaves every stage where oncoming
+      traffic runs and gets a stage of its own. What is left for the player is listed in red
+      under the price ("Stage 2: the state route and the cross street have green together").
+    - **Price and confirm.** The draft is priced item by item as it changes (mobilisation $40K
+      once, then each lane, bay, slip lane and head). CONFIRM orders it
+      (`GameCommand.Redesign`): 24 clock hours of work zone at 60% capacity if pavement or
+      heads change; if only stages change it is a $12K controller job, in the field at once.
+52. **Construction is drawn as it goes** (asked for; `MapRenderer.drawConstruction`). The new
+    layout is drawn over the old from the intersection outwards, reaching the far end of
+    whatever it changes as the 24 hours run out, with barrels at the paving front and
+    "WORK ZONE 12h 50% BUILT" under the intersection. Traffic stays on the old lanes until
+    the work zone clears; then the model switches to the new design and the cars use it.
+53. **Signal heads follow the design** (asked for; `SignalRenderer.drawDesigned`). Over a
+    left-turn lane: a five-section doghouse (red ball over yellow and green arrows beside
+    yellow and green balls), a four-section flashing-yellow-arrow head, or three arrows; over
+    a right-turn bay with a phase of its own, three right arrows. Each shows what the model is
+    telling that movement (`FlowSimulation.indication`). Pedestrian signals at a staged signal
+    still follow the plain two-phase timing.
+54. **Slip lanes** (`MapGeometry.slip`, `RoadRenderer.slipLane`). An auxiliary lane opens beside
+    the kerb lane 75 m before the stop line over a 20 m taper, turns from 30 m back round a
+    raised island and joins 30 m past the intersection behind a give-way line. The 75 m matters:
+    a shorter one was shut off by the stop-line queue it was meant to bypass.
+55. **Every predefined project is previewed before it is confirmed** (asked for, all
+    contracts). Picking a measure opens its confirmation as before and the map now shows the
+    road as the measure would leave it, under "PREVIEW: ... (NOT BUILT)", gliding in if the
+    view is far out. CANCEL, CONFIRM, picking another intersection or leaving the tab ends it.
+    - **How:** `GameSession.previewOf` returns a `FlowSimulation.drawingCopy()`: the live
+      layout and timing with the measure applied and no traffic. It cannot be run (`tick()`
+      throws) and nothing done to it reaches the game. The renderers draw it through
+      `MapRenderer.Frame.proposal`; the editor's draft uses the same path.
+    - **Measures that leave the layout alone** (cameras, the safety upgrade) show the live road
+      and the confirmation says there is nothing new to draw.
+    - **The game keeps running under a preview** (it is a glance); the editor stops the clock.
+56. **Realigning Contract 2's cross street curves it** (asked for; `MapGeometry.setSkew`,
+    `RealignmentCurveTest`). The street's far ends stay where they were. Each leg runs square
+    for 30 m from the route, then swings over an S-curve back onto its old line by 220 m out,
+    keeping its lane width all the way. The roundabout conversion squares the crossing the same
+    way. Cars follow the curve because they are drawn through the same warp.
+57. **Steppers land on their grid.** Contract 3's signals start on odd seconds (offsets of
+    12, 33 and 71 s). A press of `+` or `-` on a value off the 5 s (or 2%) grid now moves to the next
+    grid line that way instead of keeping the odd remainder forever, so an offset of 30 can
+    be reached from 33. Values already on the grid step as before, so Contracts 1 and 2 are
+    unchanged.
+58. **The time-space diagram draws the through green.** At a signal with a leading left-turn
+    stage the bar starts when eastbound through traffic gets its green, not at the offset, so
+    the diagram still shows whether platoons arrive on green.
+59. **A lane is added by a click on the road, anywhere between two intersections** (asked for:
+    "click on any road segment between intersections and add a lane between the two"; it had
+    taken selecting the intersection downstream first). In the LANES tool:
+    - **A tap on the pavement adds a lane on the side tapped,** for the whole stretch between
+      the two intersections, whichever intersection is selected. The south side is eastbound,
+      the north side westbound. Under a mouse the lane it would add is tinted green first.
+    - **The lane goes into the draft of the intersection the stretch runs up to** (a lane is
+      part of the approach of the intersection downstream: that is the model, and the pricing).
+      That intersection becomes the selected one, so its draft and price are in the panel, and
+      the status line says which draft changed. The map does not move.
+    - **Every stretch carries `- n +`** on its verge, n being its lanes (blue where the draft
+      differs from the field). The pair sits at the middle of the part of the stretch that is
+      on screen, so it is in view close in and far out.
+    - **Removing is by a `-`** (the stretch's, or the one on each lane at the selected stop
+      line), no longer by a tap on a lane: a tap on the road cannot mean both, and adding is
+      the common one. **REVIEW:** this reverses "removing lanes by clicking on them" from the
+      first editor; the `-` on each lane is what is left of it.
+    - **The `+` that stood on the verge at the stop line is gone:** the stretch's own does it.
+    - **The map draws every draft at once** (`GameSession.previewOf(IntersectionDesign[])`),
+      since one click can now start a draft at an intersection other than the selected one.
+      The banner counts them.
+    - **CONFIRM ALL DRAFTS** appears when there is a draft beyond the one in the panel, with
+      the total and the names, and orders one rebuild per intersection. It is disabled while
+      any of them cannot be built; a rebuild the budget refuses is reported and keeps its draft.

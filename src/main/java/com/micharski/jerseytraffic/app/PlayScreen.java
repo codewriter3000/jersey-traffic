@@ -48,7 +48,8 @@ import java.util.Map;
  */
 final class PlayScreen implements Screen {
 
-    enum Tab { TIMING, MEASURES, LOG }
+    /** The inspector's tabs. DESIGN, the road editor, is offered only on routes the player can rebuild. */
+    enum Tab { TIMING, DESIGN, MEASURES, LOG }
 
     private final JerseyTrafficApp app;
     private final Theme theme;
@@ -105,12 +106,26 @@ final class PlayScreen implements Screen {
     private static final double HOME_SPAN = 600;
     /** World units across the view when the map closes in on a crash scene: the box and a few car lengths of each leg. */
     private static final double SCENE_SPAN = 250;
+    /** World units across the map when a measure's preview opens: the intersection and 150 m of road either side. */
+    private static final double PREVIEW_SPAN = 480;
+    /** World units across the map when the road editor opens: lanes wide enough to tap, 100 m of each approach. */
+    private static final double EDIT_SPAN = 240;
 
     private PlaySpeed speed = PlaySpeed.X1;
     private boolean keyMapDrag;
     private Tab tab = Tab.TIMING;
     private int selected;
     private MeasureType pendingOrder;
+    /** The road drawn in place of the live one, with its own geometry: a measure's preview. Null normally. */
+    private FlowSimulation proposal;
+    private MapGeometry proposalGeometry;
+    private String proposalBanner;
+    /** The road editor; null on a contract whose roads cannot be rebuilt. */
+    private final DesignEditor editor;
+    /** True while a press on the map has hold of one of the editor's grips. */
+    private boolean editorDrag;
+    /** The speed the game ran at when the road editor opened and stopped the clock; null once it has been put back. */
+    private PlaySpeed speedBeforeEditing;
     private int loggedRevisions = -1;
     private long flipFrame;
     private boolean dirty = true;
@@ -133,6 +148,7 @@ final class PlayScreen implements Screen {
         this.vehicles = new VehicleVisualizer(session.sim(), geometry);
         this.renderer = new MapRenderer(theme, app.sprites());
         this.drafts = new SignalPlan[level.intersectionCount()];
+        this.editor = level.editing() ? new DesignEditor(this, theme, session) : null;
         for (int i = 0; i < drafts.length; i++) {
             drafts[i] = session.sim().plan(i);
         }
@@ -363,10 +379,16 @@ final class PlayScreen implements Screen {
             if (keyMapDrag) {
                 jumpTo(e.getX(), e.getY(), true);
             }
+            editorDrag = !keyMapDrag && editing() && e.getButton() != MouseButton.SECONDARY
+                    && editor.press(e.getX(), e.getY());
         });
         mapPane.setOnMouseDragged(e -> {
             if (keyMapDrag) {
                 jumpTo(e.getX(), e.getY(), false);
+                return;
+            }
+            if (editorDrag) {
+                editor.drag(e.getX(), e.getY());
                 return;
             }
             if (!dragging && Math.hypot(e.getX() - pressX, e.getY() - pressY) > 8) {
@@ -384,10 +406,26 @@ final class PlayScreen implements Screen {
                 keyMapDrag = false;
                 return;
             }
+            if (editorDrag) {
+                editorDrag = false;
+                editor.release(e.getX(), e.getY());
+                return;
+            }
             if (!dragging && e.getButton() != MouseButton.SECONDARY) {
                 tapMap(e.getX(), e.getY());
             }
             dragging = false;
+        });
+        // In the road editor the stretch of road under the mouse lights up: a click there adds a lane to it.
+        mapPane.setOnMouseMoved(e -> {
+            if (editor != null && tab == Tab.DESIGN && editor.hover(e.getX(), e.getY())) {
+                dirty = true;
+            }
+        });
+        mapPane.setOnMouseExited(e -> {
+            if (editor != null && editor.hoverOff()) {
+                dirty = true;
+            }
         });
         // Mouse wheel zooms. Touch drags also arrive as (direct) scroll events; those are the pan above.
         mapPane.setOnScroll(e -> {
@@ -445,6 +483,9 @@ final class PlayScreen implements Screen {
         HBox tabs = new HBox(4);
         tabs.setId("tabs");
         for (Tab t : Tab.values()) {
+            if (t == Tab.DESIGN && editor == null) {
+                continue;
+            }
             Button b = new Button(t.name());
             b.setId("tab-" + t.name());
             b.setMaxWidth(Double.MAX_VALUE);
@@ -458,6 +499,9 @@ final class PlayScreen implements Screen {
 
         tabContent.put(Tab.TIMING, buildTimingTab());
         tabContent.put(Tab.MEASURES, buildMeasuresTab());
+        if (editor != null) {
+            tabContent.put(Tab.DESIGN, editor.panel());
+        }
         tabContent.put(Tab.LOG, buildLogTab());
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
@@ -523,8 +567,9 @@ final class PlayScreen implements Screen {
         VBox box = new VBox(6, district);
         district.setId("district-card");
         for (MeasureType type : MeasureType.values()) {
-            if (type == MeasureType.SIGNAL_RETIMING || !level.offeredMeasures().contains(type)) {
-                continue;
+            if (type == MeasureType.SIGNAL_RETIMING || type == MeasureType.REBUILD
+                    || !level.offeredMeasures().contains(type)) {
+                continue;                           // retiming has the TIMING tab, a rebuild the DESIGN tab
             }
             Button b = new Button();
             b.setId("measure-" + type.name());
@@ -550,12 +595,24 @@ final class PlayScreen implements Screen {
         Button cancel = new Button("CANCEL");
         cancel.setId("cancel-order");
         cancel.setOnAction(e -> {
-            pendingOrder = null;
+            setPendingOrder(null);
             changed("");
         });
         HBox buttons = new HBox(6, confirm, cancel);
         confirmBox.getChildren().addAll(confirmText, buttons);
         confirmBox.getStyleClass().add("jt-warning");
+        if (editor != null) {
+            Button open = new Button("REBUILD THIS INTERSECTION: OPEN THE ROAD EDITOR");
+            open.setId("open-editor");
+            open.setMaxWidth(Double.MAX_VALUE);
+            open.setWrapText(true);
+            open.setOnAction(e -> showTab(Tab.DESIGN));
+            Label how = new Label("Lanes, turn lanes, slip lanes, signal heads and stages are drawn up on the "
+                    + "DESIGN tab and priced item by item. A rebuild takes a day.");
+            how.setWrapText(true);
+            how.getStyleClass().add("jt-caption");
+            box.getChildren().addAll(open, how);
+        }
         box.getChildren().addAll(removeCameras, confirmBox);
         box.setPadding(new Insets(6));
         return box;
@@ -632,15 +689,23 @@ final class PlayScreen implements Screen {
         Hud.draw(hudPane.gc(), hudPane.canvas().getWidth(), hudPane.canvas().getHeight(), theme, session, boil);
         if (tab == Tab.TIMING) {
             SignalPlan[] shown = new SignalPlan[drafts.length];
+            com.micharski.jerseytraffic.sim.IntersectionDesign[] stages =
+                    new com.micharski.jerseytraffic.sim.IntersectionDesign[drafts.length];
             for (int i = 0; i < shown.length; i++) {
                 shown[i] = session.isRoundabout(i) ? null : drafts[i];
+                stages[i] = shown[i] == null ? null : session.sim().design(i);
             }
             TimeSpaceDiagram.draw(diagramPane.gc(), diagramPane.canvas().getWidth(),
-                    diagramPane.canvas().getHeight(), theme, level.corridor(), cfg, shown, selected, boil);
+                    diagramPane.canvas().getHeight(), theme, level.corridor(), cfg, shown, stages, selected, boil);
         }
     }
 
     private void drawMap() {
+        frame.proposal = proposal;
+        frame.geometry = proposal != null ? proposalGeometry : geometry;
+        frame.banner = proposal != null ? proposalBanner : null;
+        frame.overlay = editor != null && tab == Tab.DESIGN ? editor::drawOverlay : null;
+        frame.overlayWithSelection = editor != null && !editor.open();
         frame.selected = selected;
         frame.flipFrame = flipFrame;
         frame.animSeconds = flipFrame / (double) JerseyTrafficApp.FLIPBOOK_FPS;
@@ -778,8 +843,126 @@ final class PlayScreen implements Screen {
 
     void select(int i) {
         selected = i;
-        pendingOrder = null;
+        setPendingOrder(null);
         changed("");
+    }
+
+    // ------------------------------------------------------------------ road editor
+
+    /** True while the DESIGN tab is open on an intersection that can be drawn up: the map shows its draft. */
+    boolean editing() {
+        return editor != null && tab == Tab.DESIGN && proposal != null;
+    }
+
+    DesignEditor editor() {
+        return editor;
+    }
+
+    /** Width of the map canvas, pixels. */
+    double mapWidth() {
+        return mapPane.canvas().getWidth();
+    }
+
+    /** The geometry of whatever road the map is showing: the proposal's while one is up. */
+    MapGeometry drawnGeometry() {
+        return proposal != null ? proposalGeometry : geometry;
+    }
+
+    /** The road the map is showing: a proposal, or the one in the field. */
+    FlowSimulation drawnRoad() {
+        return proposal != null ? proposal : session.sim();
+    }
+
+    /** Puts the editor's draft for the selected intersection on the map (or the live road, where there is nothing to draw up). */
+    void editorRoadChanged() {
+        if (editor == null || tab != Tab.DESIGN) {
+            return;
+        }
+        int waiting = editor.draftCount();
+        if (!editor.open() && waiting == 0) {
+            showProposal(null, null);       // a work zone, and nothing drawn up elsewhere: the road in the field
+            return;
+        }
+        // Every draft at once: a lane added between two intersections may belong to either of them.
+        String name = level.corridor().intersections().get(selected).name();
+        int drafts = waiting;
+        String banner = drafts == 0 ? "ROAD EDITOR: " + name + ", AS BUILT"
+                : drafts == 1 && editor.changed(selected) ? "DRAFT FOR " + name + " (NOT BUILT)"
+                : "DRAFTS AT " + drafts + (drafts == 1 ? " INTERSECTION" : " INTERSECTIONS") + " (NOT BUILT)";
+        showProposal(session.previewOf(editor.drafts()), banner);
+    }
+
+    /** The editor's draft or tool changed: redraw, with a line for the status bar (null leaves it). */
+    void editorChanged(String message) {
+        editorRoadChanged();
+        if (message != null) {
+            status.setText(message);
+        }
+        dirty = true;
+    }
+
+    /** A rebuild was ordered (or refused) from the editor. With a work zone going up, the clock starts again to watch it. */
+    void editorOrdered(GameCommand.Result result, boolean construction) {
+        if (construction) {
+            resumeAfterEditing();
+        }
+        changed(result.message());
+    }
+
+    private void resumeAfterEditing() {
+        if (speedBeforeEditing != null && speed == PlaySpeed.PAUSED && fastForward == null) {
+            setSpeed(speedBeforeEditing);
+        }
+        speedBeforeEditing = null;
+    }
+
+    /**
+     * Draws a proposed road on the map in place of the live one, under a banner, until it is
+     * taken down again with null. The simulation carries on underneath.
+     */
+    private void showProposal(FlowSimulation road, String banner) {
+        proposal = road;
+        proposalBanner = banner;
+        if (road == null) {
+            proposalGeometry = null;
+        } else {
+            proposalGeometry = new MapGeometry(level.corridor());
+            proposalGeometry.syncSkew(road);
+        }
+        dirty = true;
+    }
+
+    /** True while the map shows a proposal (a measure's preview) rather than the road in the field. */
+    boolean previewing() {
+        return proposal != null;
+    }
+
+    /** The measure waiting for CONFIRM ORDER, or null. */
+    MeasureType pendingOrder() {
+        return pendingOrder;
+    }
+
+    /**
+     * Opens (or, with null, closes) the confirmation for a measure at the selected intersection.
+     * While it is open the map shows the road as the measure would leave it.
+     */
+    private void setPendingOrder(MeasureType type) {
+        pendingOrder = type;
+        if (type == null) {
+            if (proposal != null) {
+                showProposal(null, null);
+            }
+            return;
+        }
+        FlowSimulation road = session.previewOf(type, selected);
+        if (road == null) {
+            showProposal(null, null);
+            return;
+        }
+        showProposal(road, "PREVIEW: " + type.label() + " AT "
+                + level.corridor().intersections().get(selected).name() + " (NOT BUILT)");
+        // Close enough to see what changes; a view already closer keeps its zoom.
+        camera.glideTo(proposalGeometry.drawX(selected), 0, type == MeasureType.REALIGNMENT ? HOME_SPAN : PREVIEW_SPAN);
     }
 
     /** Selects an intersection and glides the map to it. */
@@ -817,6 +1000,9 @@ final class PlayScreen implements Screen {
     }
 
     private void tapMap(double x, double y) {
+        if (editor != null && tab == Tab.DESIGN && editor.tap(x, y)) {
+            return;
+        }
         int hit = geometry.hitTest(camera.wx(x), camera.wy(y), 26 / camera.zoom());
         if (hit >= 0) {
             select(hit);
@@ -829,7 +1015,26 @@ final class PlayScreen implements Screen {
     }
 
     void showTab(Tab t) {
+        if (t == Tab.DESIGN && editor == null) {
+            return;
+        }
+        if (t != Tab.MEASURES) {
+            setPendingOrder(null);          // its confirmation is on the MEASURES tab
+        }
+        boolean opening = t == Tab.DESIGN && tab != Tab.DESIGN;
+        boolean closing = t != Tab.DESIGN && tab == Tab.DESIGN;
         tab = t;
+        if (opening) {
+            // Drawing takes time: the clock stops, and the map closes in on the intersection.
+            if (speed != PlaySpeed.PAUSED || fastForward != null) {
+                speedBeforeEditing = speed;
+                setSpeed(PlaySpeed.PAUSED);
+            }
+            camera.glideTo(geometry.drawX(selected), 0, EDIT_SPAN);
+        } else if (closing) {
+            showProposal(null, null);
+            resumeAfterEditing();
+        }
         for (Map.Entry<Tab, Button> e : tabButtons.entrySet()) {
             setClass(e.getValue(), "jt-on", e.getKey() == t);
         }
@@ -846,16 +1051,29 @@ final class PlayScreen implements Screen {
         refreshInspector();
     }
 
+    /**
+     * One press of a stepper: a value on the stepper's grid moves a whole step; one that is off
+     * it (a signal somebody timed to an odd second) moves onto the nearest grid line that way,
+     * so any value on the grid can always be reached.
+     */
+    static int stepOnGrid(int value, int delta) {
+        int step = Math.abs(delta);
+        if (step == 0 || Math.floorMod(value, step) == 0) {
+            return value + delta;
+        }
+        return delta > 0 ? Math.floorDiv(value, step) * step + step : Math.floorDiv(value, step) * step;
+    }
+
     private void editCycle(int delta) {
         SignalPlan d = drafts[selected];
-        int cycle = Math.max(cfg.minCycleSeconds(), Math.min(cfg.maxCycleSeconds(), d.cycleSeconds() + delta));
+        int cycle = Math.max(cfg.minCycleSeconds(), Math.min(cfg.maxCycleSeconds(), stepOnGrid(d.cycleSeconds(), delta)));
         drafts[selected] = d.withCycle(cycle).clamped(cfg);
         changed("");
     }
 
     private void editSplit(double delta) {
         SignalPlan d = drafts[selected];
-        double split = Math.round((d.mainSplit() + delta) * 100.0) / 100.0;
+        double split = stepOnGrid((int) Math.round(d.mainSplit() * 100.0), (int) Math.round(delta * 100.0)) / 100.0;
         split = Math.max(cfg.minSplit(), Math.min(cfg.maxSplit(), split));
         drafts[selected] = d.withSplit(split).clamped(cfg);
         changed("");
@@ -863,7 +1081,8 @@ final class PlayScreen implements Screen {
 
     private void editOffset(int delta) {
         SignalPlan d = drafts[selected];
-        drafts[selected] = d.withOffset(Math.floorMod(d.offsetSeconds() + delta, d.cycleSeconds())).clamped(cfg);
+        drafts[selected] = d.withOffset(Math.floorMod(stepOnGrid(d.offsetSeconds(), delta), d.cycleSeconds()))
+                .clamped(cfg);
         changed("");
     }
 
@@ -916,7 +1135,7 @@ final class PlayScreen implements Screen {
     }
 
     private void askOrder(MeasureType type) {
-        pendingOrder = type;
+        setPendingOrder(type);
         changed("");
         // Bring the confirmation into view once it has been laid out.
         javafx.application.Platform.runLater(() -> {
@@ -930,7 +1149,7 @@ final class PlayScreen implements Screen {
             return;
         }
         GameCommand.Result r = session.apply(new GameCommand.Build(pendingOrder, selected));
-        pendingOrder = null;
+        setPendingOrder(null);
         changed(r.message());
     }
 
@@ -1001,6 +1220,8 @@ final class PlayScreen implements Screen {
             }
             issueAll.setText("ISSUE ALL CHANGED (" + changedCount + ")  " + Hud.money(changedCount * opt.cost()));
             issueAll.setDisable(changedCount == 0);
+        } else if (tab == Tab.DESIGN) {
+            editor.refresh();
         } else if (tab == Tab.MEASURES) {
             Demographics demo = district.demographics();
             districtLabel.setText(district.name() + "\n" + district.note()
@@ -1023,7 +1244,9 @@ final class PlayScreen implements Screen {
             show(removeCameras, session.hasCameras(selected));
             show(confirmBox, pendingOrder != null);
             if (pendingOrder != null) {
-                confirmText.setText(orderSummary(session.option(pendingOrder, selected)));
+                confirmText.setText(orderSummary(session.option(pendingOrder, selected)) + "\n"
+                        + (proposal != null ? "THE MAP SHOWS THE ROAD AS IT WOULD BE BUILT."
+                        : "NO CHANGE TO THE ROAD LAYOUT: NOTHING NEW TO DRAW."));
             }
         } else if (session.revisions().size() != loggedRevisions) {
             rebuildLog();

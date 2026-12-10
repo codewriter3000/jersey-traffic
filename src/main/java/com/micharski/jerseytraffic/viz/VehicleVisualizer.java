@@ -2,15 +2,20 @@ package com.micharski.jerseytraffic.viz;
 
 import com.micharski.jerseytraffic.sim.Direction;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
+import com.micharski.jerseytraffic.sim.Indication;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 import com.micharski.jerseytraffic.sim.Link;
 import com.micharski.jerseytraffic.sim.Movement;
 import com.micharski.jerseytraffic.sim.Scene;
 import com.micharski.jerseytraffic.sim.SignalTiming;
+import com.micharski.jerseytraffic.sim.Turn;
 import com.micharski.jerseytraffic.viz.MapGeometry.ExitSide;
 import com.micharski.jerseytraffic.viz.MapGeometry.Pose;
 import com.micharski.jerseytraffic.viz.MapGeometry.Ramp;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -44,6 +49,10 @@ import java.util.function.DoubleFunction;
  *   <li>state-route left-turners at a signal leave by the jughandle, come to a full stop at its
  *       STOP sign, turn left into the cross street when both directions are clear, and cross
  *       from there;</li>
+ *   <li>on a route the player can rebuild, each movement obeys its own signal head: left-turners
+ *       move into their bay as it opens and go on the arrow, or give way on the green; right-turners
+ *       use a right-turn bay, or leave by a slip lane before the stop line and give way where it
+ *       joins the other road;</li>
  *   <li>it is removed only when it drives off the edge of the map.</li>
  * </ol>
  * So a symbol never vanishes in a queue, on a road, or inside an intersection.
@@ -66,6 +75,13 @@ public final class VehicleVisualizer {
     /** Speed while pulling up to the waiting point of a left turn. */
     static final double CREEP_SPEED = 3.0 * W;
     static final double RAMP_SPEED = 8.0 * W;
+    /** Speed round a slip lane, about 25 km/h. */
+    static final double SLIP_SPEED = 7.0 * W;
+    /**
+     * On a route the player can rebuild, a left-turner waiting in the intersection stops with
+     * its nose this far short of the middle, 20 ft, so the one opposite can turn in front of it.
+     */
+    private static final double LEFT_WAIT_BACK = 20 * 0.3048 * W;
     /** Speed when merging from a jughandle into the cross street. */
     static final double MERGE_SPEED = 4.0 * W;
     static final double ROUNDABOUT_SPEED = 8.0 * W;
@@ -94,6 +110,8 @@ public final class VehicleVisualizer {
     private static final double LANE_CHANGE_MIN = 10 * W;
     /** Progress through a lane change at which a car is clear of the lane it is leaving, a truck beside it included. */
     private static final double HALF_OUT = 0.7;
+    /** A truck is longer and swings wider: it takes more of the change to clear the lane it is leaving. */
+    private static final double TRUCK_HALF_OUT = 0.85;
     /** A left-turner waiting nose to nose with the one opposite stops this far short of the centre line, 12 ft. */
     private static final double NOSE_BACK = 12 * 0.3048 * W;
     /** A car waiting this long at the end of a jughandle is let in by the cross-street traffic. */
@@ -193,7 +211,7 @@ public final class VehicleVisualizer {
         final Car car;
         final int node;
         final Direction from;
-        final int fromLane;
+        int fromLane;
         final Ramp path;
         final double cap;
         /** Distance along the path where a left-turner waits for oncoming traffic, or NaN. */
@@ -215,6 +233,12 @@ public final class VehicleVisualizer {
         boolean facing;
         /** A jughandle car that has come to a full stop at its STOP sign. */
         boolean stopped;
+        /** On a slip lane rather than a jughandle or a path through the intersection. */
+        boolean slip;
+        /** A left-turner from a left-turn bay in the median: it faces the bay opposite head on. */
+        boolean fromBay;
+        /** The movement this path makes. */
+        Movement turn = Movement.THROUGH;
         /** At a roundabout, the circulating lane (0 inside, 1 outside); -1 elsewhere. */
         int ring = -1;
         /**
@@ -265,6 +289,12 @@ public final class VehicleVisualizer {
         int laneCursor;
         /** A jughandle car has waited long enough: cars in lane 0 stop short of the merge point. */
         boolean mergeHold;
+        /** Slip-lane cars that have taken their gap and are joining this road: they count as in their lane. */
+        final List<PathMover> mergingIn = new ArrayList<>();
+        /** Through lanes, left bay and right bay when cars were last moved, to notice a rebuild. */
+        int shape = -1;
+        /** Where lanes merge beyond a rebuilt intersection: the lane the last car into the merge came from. */
+        int zipLast = -1;
 
         Approach(Link link) {
             this.link = link;
@@ -280,24 +310,140 @@ public final class VehicleVisualizer {
             return link.direction();
         }
 
-        /** Lanes cars can use, the cross street's left-turn lane at a signal included. */
+        /** The layout of this approach on a route the player can rebuild; null elsewhere. */
+        ApproachDesign design() {
+            IntersectionDesign d = sim.design(node());
+            return d == null ? null : d.approach(dir());
+        }
+
+        /** Through lanes, the whole length of the approach. */
+        int through() {
+            return Math.max(1, Math.min(lastIn.length - 1, link.lanes()));
+        }
+
+        /** Lanes cars can use, turn lanes by the stop line included. */
         int lanes() {
-            return Math.max(1, Math.min(lastIn.length - 1, link.lanes())) + (pocket() ? 1 : 0);
+            return through() + (pocket() ? 1 : 0) + (rightBay() ? 1 : 0);
         }
 
-        /** A cross street at a signal: left-turners have their own lane (lane 0) by the stop line. */
+        /**
+         * Left-turners have their own lane (lane 0) by the stop line: on a cross street at a
+         * signal, and on a state-route approach that has been given a left-turn bay.
+         */
         boolean pocket() {
-            return !dir().isArterial() && signal(node());
+            if (!signal(node())) {
+                return false;
+            }
+            if (!dir().isArterial()) {
+                return true;
+            }
+            ApproachDesign a = design();
+            return a != null && a.leftBay();
         }
 
-        /** The drawing's lane for one of this approach's lanes (cross streets always draw the left-turn lane). */
+        /** A state-route approach with a right-turn bay: the outermost lane, by the stop line only. */
+        boolean rightBay() {
+            if (!dir().isArterial() || !signal(node())) {
+                return false;
+            }
+            ApproachDesign a = design();
+            return a != null && a.rightBay();
+        }
+
+        /** Right-turners leave by a slip lane before the stop line. */
+        boolean slip() {
+            ApproachDesign a = design();
+            return a != null && a.slip() && signal(node());
+        }
+
+        /** Length of the left-turn lane's storage, back from the stop line. */
+        double pocketLength() {
+            ApproachDesign a = design();
+            return dir().isArterial() && a != null ? a.leftBayM() * W : MapGeometry.POCKET;
+        }
+
+        /** How far back from the stop line a left-turner can start moving into the left-turn lane. */
+        double pocketEntry() {
+            ApproachDesign a = design();
+            return dir().isArterial() && a != null ? a.leftBayM() * W + MapGeometry.BAY_TAPER : MapGeometry.POCKET;
+        }
+
+        double rightBayLength() {
+            ApproachDesign a = design();
+            return a == null ? 0 : a.rightBayM() * W;
+        }
+
+        double rightBayEntry() {
+            return rightBayLength() + MapGeometry.BAY_TAPER;
+        }
+
+        /**
+         * The drawing's lane for one of this approach's lanes: cross streets always draw the
+         * left-turn lane as lane 0; a state route's left-turn bay is lane -1, in the median.
+         */
         int geoLane(int lane) {
-            return dir().isArterial() || pocket() ? lane : lane + 1;
+            if (dir().isArterial()) {
+                return pocket() ? lane - 1 : lane;
+            }
+            return pocket() ? lane : lane + 1;
         }
 
         /** The inside lane for through traffic. */
         int insideLane() {
             return pocket() ? 1 : 0;
+        }
+
+        /** The kerb lane for through traffic: the outermost lane that runs the whole approach. */
+        int kerbLane() {
+            return lanes() - 1 - (rightBay() ? 1 : 0);
+        }
+
+        /** The lane a slip lane leaves from: the right-turn bay where it reaches back far enough, else the kerb lane. */
+        int slipLane() {
+            return rightBay() && rightBayLength() > MapGeometry.SLIP_DIVERGE + 10 * W ? lanes() - 1 : kerbLane();
+        }
+
+        /**
+         * A rebuild can add or remove lanes under the cars on a state-route approach: each car
+         * keeps its through lane, counted from the inside, and a car in a bay that has gone
+         * moves to the lane beside it.
+         */
+        void syncLayout() {
+            int now = through() * 4 + (pocket() ? 2 : 0) + (rightBay() ? 1 : 0);
+            if (now == shape) {
+                return;
+            }
+            int was = shape;
+            shape = now;
+            if (was < 0 || !dir().isArterial() || design() == null) {
+                return;
+            }
+            boolean hadPocket = (was & 2) != 0;
+            int hadThrough = was / 4;
+            for (Car c : cars) {
+                c.lane = remap(c.lane, hadPocket, hadThrough);
+                c.laneFrom = remap(c.laneFrom, hadPocket, hadThrough);
+            }
+            PathMover[] old = Arrays.copyOf(lastIn, lastIn.length);
+            Arrays.fill(lastIn, null);
+            for (int lane = 0; lane < old.length; lane++) {
+                if (old[lane] != null) {
+                    int to = remap(lane, hadPocket, hadThrough);
+                    old[lane].fromLane = to;
+                    lastIn[to] = old[lane];
+                }
+            }
+        }
+
+        private int remap(int lane, boolean hadPocket, int hadThrough) {
+            int index = lane - (hadPocket ? 1 : 0);
+            if (index < 0) {
+                return pocket() ? 0 : insideLane();
+            }
+            if (index >= hadThrough) {
+                return rightBay() ? lanes() - 1 : kerbLane();
+            }
+            return insideLane() + Math.min(index, through() - 1);
         }
 
         /** Fed from the edge of the map rather than from an intersection upstream. */
@@ -359,12 +505,12 @@ public final class VehicleVisualizer {
          * jughandle, the inside lane to turn left (it moves into the left-turn lane when that opens).
          */
         int laneFor(Movement plan) {
-            int lanes = lanes();
             int inside = insideLane();
+            int kerb = kerbLane();
             return switch (plan) {
-                case RIGHT, JUGHANDLE -> lanes - 1;
+                case RIGHT, JUGHANDLE -> kerb;
                 case LEFT -> inside;
-                case THROUGH -> inside + laneCursor++ % (lanes - inside);
+                case THROUGH -> inside + laneCursor++ % (kerb - inside + 1);
             };
         }
 
@@ -377,7 +523,7 @@ public final class VehicleVisualizer {
         Car last(int lane) {
             Car last = null;
             for (Car c : cars) {
-                boolean inLane = c.lane == lane || c.shift < HALF_OUT && c.laneFrom == lane;
+                boolean inLane = c.lane == lane || c.shift < halfOut(c) && c.laneFrom == lane;
                 if (inLane && (last == null || c.pos > last.pos)) {
                     last = c;
                 }
@@ -390,6 +536,8 @@ public final class VehicleVisualizer {
         final ExitSide side;
         final int node;
         final List<Car> cars = new ArrayList<>();
+        /** Slip-lane cars that have taken their gap and are joining this leg. */
+        final List<PathMover> mergingIn = new ArrayList<>();
         int laneCursor;
 
         ExitTrack(ExitSide side, int node) {
@@ -425,6 +573,8 @@ public final class VehicleVisualizer {
     private final Map<Integer, Approach> byLink = new HashMap<>();
     /** Jughandle movers keyed by node * 2 + (0 for the eastbound ramp, 1 for westbound), front first. */
     private final Map<Integer, List<PathMover>> ramps = new HashMap<>();
+    /** Slip-lane movers keyed by node * 4 + the approach's direction, front first. */
+    private final Map<Integer, List<PathMover>> slips = new HashMap<>();
     /** Cars in intersections, oldest first. */
     private final List<PathMover> crossing = new ArrayList<>();
     private final List<ExitTrack> exits = new ArrayList<>();
@@ -483,6 +633,9 @@ public final class VehicleVisualizer {
             }
             ramps.put(i * 2, new ArrayList<>());
             ramps.put(i * 2 + 1, new ArrayList<>());
+            for (Direction d : Direction.values()) {
+                slips.put(slipKey(i, d), new ArrayList<>());
+            }
         }
         lastTick = sim.now();
         rebuild();
@@ -497,14 +650,46 @@ public final class VehicleVisualizer {
         return sim.control(node) == FlowSimulation.Control.SIGNAL;
     }
 
+    /** True on a route the player can rebuild, where each movement has its own signal. */
+    private boolean designed(int node) {
+        return sim.design(node) != null;
+    }
+
+    /** Progress through a lane change at which this car is clear of the lane it is leaving. */
+    private static double halfOut(Car c) {
+        return c.kind == Kind.TRUCK ? TRUCK_HALF_OUT : HALF_OUT;
+    }
+
+    private static Turn turnOf(Movement plan) {
+        return switch (plan) {
+            case LEFT -> Turn.LEFT;
+            case RIGHT -> Turn.RIGHT;
+            default -> Turn.THROUGH;
+        };
+    }
+
+    /** The through traffic of an approach has a green light. */
     private boolean green(int node, Direction d) {
+        if (designed(node)) {
+            return sim.indication(node, d, Turn.THROUGH).green();
+        }
         SignalTiming.Phase phase = sim.phase(node);
         return (d.isArterial() ? SignalTiming.mainAspect(phase) : SignalTiming.crossAspect(phase))
                 == SignalTiming.Aspect.GREEN;
     }
 
+    /** The through traffic of an approach is moving on its signal: green, or the yellow after it. */
+    private boolean discharging(int node, Direction d) {
+        if (designed(node)) {
+            return sim.indication(node, d, Turn.THROUGH) != Indication.RED;
+        }
+        SignalTiming.Phase phase = sim.phase(node);
+        return d.isArterial() ? phase.mainDischarges() : phase.crossDischarges();
+    }
+
+    /** Lanes per direction the intersection box is laid out for. */
     private int mainLanes(int node) {
-        return sim.approach(node, Direction.EB).lanes();
+        return MapGeometry.boxLanes(sim, node);
     }
 
     private Car newCar() {
@@ -522,10 +707,11 @@ public final class VehicleVisualizer {
         for (int k = 0; k < queued; k++) {
             Car c = newCar();
             c.plan = stopLinePlan(t, t.assignPlan());
-            c.lane = c.plan == Movement.LEFT && t.pocket() ? 0 : t.insideLane() + k % (lanes - t.insideLane());
+            c.lane = c.plan == Movement.LEFT && t.pocket() ? 0
+                    : t.insideLane() + k % (t.kerbLane() - t.insideLane() + 1);
             Car last = t.last(c.lane);
             c.pos = last == null ? t.stopFor(c) : last.pos + need(last, c);
-            if (c.lane == 0 && t.pocket() && c.pos > MapGeometry.POCKET) {
+            if (c.lane == 0 && t.pocket() && c.pos > t.pocketLength()) {
                 c.lane = 1;                          // left-turn lane full: wait in the through lane
                 last = t.last(c.lane);
                 c.pos = last == null ? t.stopFor(c) : last.pos + need(last, c);
@@ -533,6 +719,7 @@ public final class VehicleVisualizer {
             back = Math.max(back, c.pos);
             t.cars.add(c);
         }
+        t.shape = t.through() * 4 + (t.pocket() ? 2 : 0) + (t.rightBay() ? 1 : 0);
         int moving = (int) Math.round(l.inTransit() / VEHICLES_PER_SYMBOL);
         back += spacing * 2;
         double room = t.drawn() - back;
@@ -573,6 +760,7 @@ public final class VehicleVisualizer {
                     move(t);
                 }
                 moveRamps();
+                moveSlips();
                 moveCrossing();
                 moveExits();
             }
@@ -654,14 +842,22 @@ public final class VehicleVisualizer {
     private void move(Approach t) {
         int node = t.node();
         Direction d = t.dir();
+        t.syncLayout();
         int lanes = t.lanes();
         boolean ramped = t.hasRamp();
+        boolean slip = t.slip();
+        int slipLane = slip ? t.slipLane() : -1;
+        boolean bays = d.isArterial() && designed(node);
         // Cars queueing past a jughandle junction keep it clear for the car waiting at the STOP sign.
         double holdPos = MapGeometry.RAMP_JOIN + MapGeometry.RAMP_WIDTH / 2 + MapGeometry.CORNER_RADIUS
                 + MapGeometry.TRUCK_LENGTH / 2;
         Car[] ahead = new Car[lanes];
         t.cars.sort(Comparator.comparingDouble(c -> c.pos));
         List<PathMover> turningIn = d.isArterial() || !signal(node) ? List.of() : turningIn(node, d);
+        if (!t.mergingIn.isEmpty()) {
+            turningIn = new ArrayList<>(turningIn);
+            turningIn.addAll(t.mergingIn);
+        }
         for (Iterator<Car> it = t.cars.iterator(); it.hasNext(); ) {
             Car c = it.next();
             c.lane = Math.min(c.lane, lanes - 1);
@@ -674,6 +870,9 @@ public final class VehicleVisualizer {
             } else if (c.plan == Movement.LEFT && ramped) {
                 c.plan = c.pos > MapGeometry.RAMP_DIVERGE ? Movement.JUGHANDLE : Movement.THROUGH;
                 c.target = null;
+            } else if (c.plan == Movement.RIGHT && slip && c.pos < MapGeometry.SLIP_DIVERGE - 1) {
+                c.plan = Movement.THROUGH;           // past the slip lane's nose: straight on
+                c.target = null;
             }
             if (incident != null) {
                 incident.replan(t, c);
@@ -684,14 +883,14 @@ public final class VehicleVisualizer {
             double floor = -Double.MAX_VALUE;
             double stop = t.stopFor(c);
             // Part way through a lane change, a car is still behind the car ahead in the lane it is leaving.
-            Car oldLead = c.shift < HALF_OUT && c.laneFrom != c.lane ? ahead[Math.min(c.laneFrom, lanes - 1)] : null;
+            Car oldLead = c.shift < halfOut(c) && c.laneFrom != c.lane ? ahead[Math.min(c.laneFrom, lanes - 1)] : null;
             if (oldLead != null && oldLead != lead) {
                 double gap = need(oldLead, c);
                 limit = Math.min(limit, followSpeed(c.pos - oldLead.prevPos - gap, oldLead.prevV, HEADWAY));
                 floor = Math.max(floor, oldLead.pos + gap);
             }
             // The jughandle's first stretch runs along the kerb lane: keep behind a car turning off there.
-            if (ramped && (c.lane == lanes - 1 || c.laneFrom == lanes - 1 && c.shift < HALF_OUT)) {
+            if (ramped && (c.lane == lanes - 1 || c.laneFrom == lanes - 1 && c.shift < halfOut(c))) {
                 PathMover rm = rampTail(node, d);
                 if (rm != null && MapGeometry.RAMP_DIVERGE - rm.dist < c.pos) {
                     double gap = need(rm.car, c);
@@ -700,9 +899,30 @@ public final class VehicleVisualizer {
                     floor = Math.max(floor, at + gap);
                 }
             }
-            // A jughandle car turning in from its STOP sign counts as already in the lane, where it will land.
+            // The slip lane's first stretch runs along the kerb lane too.
+            if (slip && (c.lane == slipLane || c.laneFrom == slipLane && c.shift < halfOut(c))) {
+                PathMover sm = slipTail(node, d);
+                if (sm != null && MapGeometry.SLIP_DIVERGE - sm.dist < c.pos) {
+                    double gap = need(sm.car, c);
+                    double at = MapGeometry.SLIP_DIVERGE - sm.dist;
+                    limit = Math.min(limit, followSpeed(c.pos - at - gap, sm.car.v, 1 + HEADWAY));
+                    floor = Math.max(floor, at + gap);
+                }
+            }
+            // A turner slows as it nears its bay, so it has the road to move over into it.
+            if (bays && !c.committed) {
+                double entry = c.plan == Movement.LEFT && t.pocket() && c.lane != 0 ? t.pocketEntry()
+                        : c.plan == Movement.RIGHT && !slip && t.rightBay() && c.lane != lanes - 1 ? t.rightBayEntry()
+                        : -1;
+                if (entry > 0 && c.pos > entry) {
+                    double ready = Math.max(4 * W, (entry - stop - 2) / (0.8 * LANE_CHANGE_SECONDS));
+                    limit = Math.min(limit, safeSpeed(c.pos - entry, ready));
+                }
+            }
+            // A jughandle car turning in from its STOP sign, or a car joining from a slip lane,
+            // counts as already in the lane, where it will land.
             for (PathMover m : turningIn) {
-                double at = virtualPos(m);
+                double at = m.slip ? t.drawn() - MapGeometry.SLIP_MERGE + (m.length() - m.dist) : virtualPos(m);
                 if (m.target.lane == c.lane && at < c.pos) {
                     double gap = need(m.car, c);
                     limit = Math.min(limit, followSpeed(c.pos - at - gap, m.car.v, HEADWAY));
@@ -724,13 +944,15 @@ public final class VehicleVisualizer {
                 }
             }
             boolean rampOpen = false;
-            if (c.plan == Movement.JUGHANDLE) {
-                rampOpen = rampHasRoom(node, d, c);
-                double toDiverge = c.pos - MapGeometry.RAMP_DIVERGE;
+            boolean slipping = c.plan == Movement.RIGHT && slip;
+            if (c.plan == Movement.JUGHANDLE || slipping) {
+                double diverge = slipping ? MapGeometry.SLIP_DIVERGE : MapGeometry.RAMP_DIVERGE;
+                rampOpen = slipping ? slipHasRoom(t, c) : rampHasRoom(node, d, c);
+                double toDiverge = c.pos - diverge;
                 if (toDiverge >= 0) {
-                    limit = Math.min(limit, safeSpeed(toDiverge, rampOpen ? RAMP_SPEED : 0));
+                    limit = Math.min(limit, safeSpeed(toDiverge, rampOpen ? slipping ? SLIP_SPEED : RAMP_SPEED : 0));
                     if (!rampOpen) {
-                        floor = Math.max(floor, MapGeometry.RAMP_DIVERGE);
+                        floor = Math.max(floor, diverge);
                     }
                 }
             } else {
@@ -773,13 +995,18 @@ public final class VehicleVisualizer {
                 enterRamp(t, c);
                 continue;
             }
-            if (c.plan != Movement.JUGHANDLE && c.committed && c.pos <= stop) {
+            if (slipping && rampOpen && c.pos <= MapGeometry.SLIP_DIVERGE && c.lane == slipLane && c.shift >= 1) {
+                it.remove();
+                enterSlip(t, c);
+                continue;
+            }
+            if (c.plan != Movement.JUGHANDLE && !slipping && c.committed && c.pos <= stop) {
                 it.remove();
                 enterIntersection(t, c, stop);
                 continue;
             }
             ahead[c.lane] = c;
-            if (c.shift < HALF_OUT) {
+            if (c.shift < halfOut(c)) {
                 ahead[Math.min(c.laneFrom, lanes - 1)] = c;   // still half in the old lane: followers there keep behind it
             }
         }
@@ -793,10 +1020,21 @@ public final class VehicleVisualizer {
         boolean pocket = t.pocket();
         // Past a crash scene left turns are off: a car already in the left-turn lane goes straight on from it.
         boolean stay = pocket && c.lane == 0 && incident != null && incident.obstructs(t.node());
+        int kerb = t.kerbLane();
         return switch (c.plan) {
-            case RIGHT, JUGHANDLE -> t.lanes() - 1;
-            case LEFT -> pocket && c.pos > MapGeometry.POCKET + 2 && c.lane != 0 ? 1 : 0;
-            case THROUGH -> pocket && !stay ? Math.max(1, c.lane) : c.lane;
+            case JUGHANDLE -> t.lanes() - 1;
+            case RIGHT -> {
+                int bay = t.lanes() - 1;
+                if (bay == kerb) {
+                    yield kerb;                      // no right-turn bay
+                }
+                if (t.slip() && t.slipLane() != bay) {
+                    yield kerb;                      // the slip lane leaves before the bay opens
+                }
+                yield c.pos > t.rightBayEntry() + 2 && c.lane != bay ? kerb : bay;
+            }
+            case LEFT -> pocket && c.pos > t.pocketEntry() + 2 && c.lane != 0 ? 1 : 0;
+            case THROUGH -> Math.min(kerb, pocket && !stay ? Math.max(1, c.lane) : c.lane);
         };
     }
 
@@ -815,13 +1053,15 @@ public final class VehicleVisualizer {
             c.lane = lanes - 1;
         }
         int want = neededLane(t, c);
-        if (want == c.lane && c.plan == Movement.THROUGH && c.lane == 0 && c.v < 1 && stuckBehindLeftTurner(t, c)) {
-            want = 1;                                // pull out and go round on the right
+        if (want == c.lane && c.plan == Movement.THROUGH && c.lane == t.insideLane() && c.v < 1
+                && stuckBehindLeftTurner(t, c)) {
+            want = t.insideLane() + 1;               // pull out and go round on the right
         }
         if (want == c.lane) {
             return;
         }
-        double decisionPoint = c.plan == Movement.JUGHANDLE ? MapGeometry.RAMP_DIVERGE : t.stopFor(c);
+        double decisionPoint = c.plan == Movement.JUGHANDLE ? MapGeometry.RAMP_DIVERGE
+                : c.plan == Movement.RIGHT && t.slip() ? MapGeometry.SLIP_DIVERGE : t.stopFor(c);
         double roadLeft = c.pos - decisionPoint;
         double room = laneChangeRoom(c.v) * 0.8;
         if (roadLeft < room || c.committed) {
@@ -841,6 +1081,12 @@ public final class VehicleVisualizer {
                 return;
             }
         }
+        if (t.slip() && to == t.slipLane()) {
+            PathMover sm = slipTail(t.node(), t.dir());
+            if (sm != null && Math.abs(c.pos - (MapGeometry.SLIP_DIVERGE - sm.dist)) < need(sm.car, c) * 1.1 + c.v * 2) {
+                return;
+            }
+        }
         for (Car o : t.cars) {
             if (o == c || o.lane != to && !(o.shift < 1 && o.laneFrom == to)) {
                 continue;
@@ -854,6 +1100,20 @@ public final class VehicleVisualizer {
                 return;                              // no gap
             }
         }
+        // A car joining from a slip lane counts as already in the lane it is joining.
+        for (PathMover m : t.mergingIn) {
+            if (m.target.lane != to) {
+                continue;
+            }
+            double ahead2 = c.pos - (t.drawn() - MapGeometry.SLIP_MERGE + (m.length() - m.dist));
+            double gap = need(m.car, c) * 1.1;
+            boolean clear = ahead2 >= 0
+                    ? ahead2 > gap + Math.max(0, c.v - m.car.v) * 2 + c.v * HEADWAY
+                    : -ahead2 > gap + Math.max(0, m.car.v - c.v) * 2 + m.car.v * HEADWAY;
+            if (!clear) {
+                return;
+            }
+        }
         c.laneFrom = c.lane;
         c.lane = to;
         c.shift = 0;
@@ -864,15 +1124,17 @@ public final class VehicleVisualizer {
      * this car is queued on a green behind one that is waiting for a gap in oncoming traffic.
      */
     private boolean stuckBehindLeftTurner(Approach t, Car c) {
-        if (!t.dir().isArterial() || t.hasRamp() || t.lanes() < 2 || !signal(t.node()) || !green(t.node(), t.dir())) {
+        int inside = t.insideLane();
+        if (!t.dir().isArterial() || t.hasRamp() || t.kerbLane() <= inside || !signal(t.node())
+                || !green(t.node(), t.dir())) {
             return false;
         }
-        PathMover m = t.lastIn[0];
+        PathMover m = t.lastIn[inside];
         if (m != null && !Double.isNaN(m.waitAt) && !m.turning && crossing.contains(m)) {
             return true;
         }
         for (Car o : t.cars) {
-            if (o != c && o.lane == 0 && o.plan == Movement.LEFT && o.pos < c.pos && o.v < 1) {
+            if (o != c && o.lane == inside && o.plan == Movement.LEFT && o.pos < c.pos && o.v < 1) {
                 return true;
             }
         }
@@ -900,7 +1162,14 @@ public final class VehicleVisualizer {
         int node = t.node();
         Direction d = t.dir();
         boolean signal = signal(node);
-        if (signal) {
+        boolean designed = signal && designed(node);
+        if (designed) {
+            // Each movement has its own head: a left-turner may face a red arrow beside a green ball.
+            Indication head = sim.indication(node, d, turnOf(c.plan));
+            if (!(head.green() || head == Indication.YELLOW && brakingDistance(c.v) > toLine + 2)) {
+                return;
+            }
+        } else if (signal) {
             SignalTiming.Phase phase = sim.phase(node);
             SignalTiming.Aspect aspect = d.isArterial()
                     ? SignalTiming.mainAspect(phase) : SignalTiming.crossAspect(phase);
@@ -931,12 +1200,29 @@ public final class VehicleVisualizer {
             return;                                  // don't block the box
         }
         // A car caught inside the circle when an intersection becomes a roundabout just leaves.
-        if (signal ? !boxClearOfCrossTraffic(node, d) || leftTurnUnderway(node, opposite(d))
+        if (designed) {
+            // A right turn on its arrow alone runs beside another street's traffic: it stays in
+            // its own corner and only has to mind the road it turns into. A left-turner may pull
+            // in while the one opposite is turning.
+            boolean arrowOnly = c.plan == Movement.RIGHT && !sim.indication(node, d, Turn.THROUGH).green();
+            if (arrowOnly ? roadBusy(t, target) : !boxClearOfCrossTraffic(node, d, target)) {
+                return;
+            }
+            if (c.plan != Movement.LEFT && leftTurnUnderway(node, opposite(d))) {
+                return;
+            }
+        } else if (signal ? !boxClearOfCrossTraffic(node, d, null) || leftTurnUnderway(node, opposite(d))
                 : toLine >= 0 && !roundaboutGap(t, c)) {
             return;
         }
         if (signal && mergingIntoBusyLane(t, c, target)) {      // at a roundabout the ring sets the order
             return;
+        }
+        if (designed && c.plan == Movement.THROUGH) {
+            if (yieldsAtLaneDrop(t, c, target)) {
+                return;
+            }
+            t.zipLast = c.lane;
         }
         c.committed = true;
         t.credit--;
@@ -951,7 +1237,8 @@ public final class VehicleVisualizer {
         boolean roundabout = !signal(node);
         if (link != null) {
             Movement next = link.assignPlan();
-            int lane = roundabout ? ringLane(t, c, link.lanes(), link.insideLane()) : landingLane(t, c, link.lanes());
+            int lane = roundabout ? ringLane(t, c, link.lanes(), link.insideLane())
+                    : designed(link.node()) ? landingLane(t, c, link) : landingLane(t, c, link.lanes());
             if (roundabout) {
                 Pose start = geometry.atDistance(link.node(), link.dir(), link.geoLane(lane), mainLanes(link.node()), link.drawn());
                 offset = MapGeometry.distanceToLeaveCircle(start, 1, geometry.nodeX(node), 0,
@@ -978,10 +1265,26 @@ public final class VehicleVisualizer {
         if (c.plan == Movement.THROUGH && t.dir().isArterial() && incident != null && incident.passing(t.node())) {
             return n - 1;                            // past the wrecks in the outside lane
         }
+        // Where the approach has a left-turn lane of its own, through lanes count from the one beside it.
+        int index = designed(t.node()) ? Math.max(0, c.lane - t.insideLane()) : c.lane;
         return switch (c.plan) {
             case RIGHT -> n - 1;
             case LEFT, JUGHANDLE -> 0;
-            case THROUGH -> Math.min(c.lane, n - 1);
+            case THROUGH -> Math.min(index, n - 1);
+        };
+    }
+
+    /**
+     * Lane a car lands in on a rebuilt approach beyond the intersection: a through lane, never a
+     * turn bay, which only opens near that approach's own stop line.
+     */
+    private int landingLane(Approach t, Car c, Approach link) {
+        int inside = link.insideLane();
+        int kerb = link.kerbLane();
+        return switch (c.plan) {
+            case RIGHT -> kerb;
+            case LEFT, JUGHANDLE -> inside;
+            case THROUGH -> Math.min(inside + Math.max(0, c.lane - t.insideLane()), kerb);
         };
     }
 
@@ -1026,9 +1329,13 @@ public final class VehicleVisualizer {
      * At a signal: nothing from the crossing street is still in the intersection, or about to
      * enter it (a car that went through on yellow).
      */
-    private boolean boxClearOfCrossTraffic(int node, Direction d) {
+    private boolean boxClearOfCrossTraffic(int node, Direction d, Target mine) {
+        // On a rebuilt intersection a right turn can run on its own arrow beside the other
+        // street: it is in the way only of a car bound for the road it is turning into.
+        boolean rightsApart = mine != null && designed(node);
         for (PathMover m : crossing) {
-            if (m.node == node && m.from.isArterial() != d.isArterial() && m.inBox()) {
+            if (m.node == node && m.from.isArterial() != d.isArterial() && m.inBox()
+                    && !(rightsApart && m.turn == Movement.RIGHT && !sameRoad(m.target, mine))) {
                 return false;
             }
         }
@@ -1037,12 +1344,44 @@ public final class VehicleVisualizer {
         for (Direction o : crossingStreet) {
             Approach a = approach(node, o);
             for (Car c : a.cars) {
-                if (c.committed && c.pos - a.stopPos(c.lane) < c.v * 3 + spacing) {
+                if (c.committed && c.pos - a.stopPos(c.lane) < c.v * 3 + spacing
+                        && !(rightsApart && c.plan == Movement.RIGHT && c.target != null
+                        && !sameRoad(c.target, mine))) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    private static boolean sameRoad(Target a, Target b) {
+        return a.link == b.link && a.exit == b.exit;
+    }
+
+    /**
+     * For a right turn on its arrow: true if a car from another approach is in the intersection,
+     * or about to enter it, on its way to the road this car turns into.
+     */
+    private boolean roadBusy(Approach t, Target target) {
+        int node = t.node();
+        for (PathMover m : crossing) {
+            if (m.node == node && !m.ramp && m.inBox() && m.from != t.dir() && sameRoad(m.target, target)) {
+                return true;
+            }
+        }
+        for (Direction o : Direction.values()) {
+            if (o == t.dir()) {
+                continue;
+            }
+            Approach a = approach(node, o);
+            for (Car c : a.cars) {
+                if (c.committed && c.target != null && sameRoad(c.target, target)
+                        && c.pos - a.stopPos(c.lane) < c.v * 3 + spacing) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1054,6 +1393,9 @@ public final class VehicleVisualizer {
         if (m != null && !Double.isNaN(m.waitAt) && !m.turning && crossing.contains(m)) {
             return true;
         }
+        if (onArrow(t.node(), t.dir())) {
+            return false;                            // on a green arrow the left-turners follow one another through
+        }
         for (Car c : t.cars) {
             if (c != self && c.lane == lane && c.plan == Movement.LEFT && c.committed && c.pos < self.pos) {
                 return true;
@@ -1062,12 +1404,21 @@ public final class VehicleVisualizer {
         return false;
     }
 
+    /** Left turns from this approach of a rebuilt intersection have a green arrow: nothing conflicting moves. */
+    private boolean onArrow(int node, Direction from) {
+        return designed(node) && sim.indication(node, from, Turn.LEFT) == Indication.GREEN_PROTECTED;
+    }
+
     /**
      * True if another car, from a different lane or street, is crossing the intersection into
      * the same lane this car would land in: wait so the two never meet in the box (a lane drop
      * after a widening, for example).
      */
+    /** At a lane drop the next car pulls out once the one from the lane beside is this share of a car's room ahead. */
+    private static final double ZIP_LEAD = 0.6;
+
     private boolean mergingIntoBusyLane(Approach t, Car c, Target target) {
+        boolean zipper = designed(t.node()) && c.plan == Movement.THROUGH;
         for (PathMover m : crossing) {
             if (m.node != t.node() || m.ramp || !m.inBox() || m.target.lane != target.lane
                     || m.target.link != target.link || m.target.exit != target.exit) {
@@ -1077,6 +1428,71 @@ public final class VehicleVisualizer {
                 continue;                            // a left-turner still waiting gives way to this car
             }
             if (m.from != t.dir() || m.fromLane != c.lane) {
+                // Where two lanes of a rebuilt road merge beyond the intersection, the next car
+                // follows from the other lane once this one is a car's room ahead of it.
+                if (zipper && m.from == t.dir() && m.turn == Movement.THROUGH
+                        && m.dist > need(m.car, c) * ZIP_LEAD) {
+                    continue;
+                }
+                return true;
+            }
+        }
+        if (zipper) {
+            // A car from the lane beside this one that has already decided to go, goes first.
+            for (Car o : t.cars) {
+                if (o != c && o.committed && o.lane != c.lane && o.target != null
+                        && o.target.lane == target.lane && sameRoad(o.target, target) && frontOfLane(t, o)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** No car is between this one and the stop line in its lane. */
+    private static boolean frontOfLane(Approach t, Car c) {
+        for (Car o : t.cars) {
+            if (o != c && o.lane == c.lane && o.pos < c.pos) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Where two lanes of a rebuilt road merge beyond the intersection they take turns: true if
+     * the last car into the merge came from this car's lane and a car is waiting at the line in
+     * the lane beside it that could go.
+     */
+    private boolean yieldsAtLaneDrop(Approach t, Car c, Target target) {
+        if (t.zipLast != c.lane) {
+            return false;
+        }
+        for (Car o : t.cars) {
+            if (o == c || o.lane == c.lane || o.plan != Movement.THROUGH || o.committed || o.shift < 1) {
+                continue;
+            }
+            if (o.pos - t.stopFor(o) > spacing || laneBlockedByLeftTurner(t, o.lane, o)) {
+                continue;
+            }
+            int lane = target.link != null ? landingLane(t, o, target.link)
+                    : landingLane(t, o, target.exit.lanes());
+            if (lane == target.lane) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The left-turner facing this one is turning in front of it, so this one waits its turn. Two
+     * turning from left-turn bays in the median line up head on and pass left side to left side,
+     * so they can go together.
+     */
+    private boolean facingTurnUnderway(PathMover m) {
+        Direction o = opposite(m.from);
+        for (PathMover x : crossing) {
+            if (x.node == m.node && x.from == o && x.turning && x.inBox() && !(m.fromBay && x.fromBay)) {
                 return true;
             }
         }
@@ -1247,8 +1663,13 @@ public final class VehicleVisualizer {
         } else if (c.plan == Movement.LEFT) {
             double middle = Math.abs(from.isArterial() ? a.x() - geometry.nodeX(node) : a.y());
             double toWait;
-            facing = !from.isArterial() && !geometry.divided();
-            if (facing) {
+            boolean rebuilt = from.isArterial() && designed(node);
+            facing = !from.isArterial() && !geometry.divided() || rebuilt;
+            if (rebuilt) {
+                // Across a painted median the two left turns face each other, from the bays
+                // head on: each waits well short of the middle and turns in front of the other.
+                toWait = middle - LEFT_WAIT_BACK - c.length() / 2;
+            } else if (facing) {
                 // From a cross street onto an undivided route the lane to turn into starts at
                 // the centre line, so there is no room to pull past the middle. Wait short of
                 // it, nose to nose with the left-turner opposite, and turn in front of it.
@@ -1269,6 +1690,10 @@ public final class VehicleVisualizer {
             path = turnPath(a, b);
             cap = RIGHT_TURN_SPEED;
             shared = path.length() * 0.35;
+            if (designed(node)) {
+                // The car behind may be going straight on: it keeps back until this one's tail has swung clear.
+                shared = Math.max(shared, Math.min(path.length(), sharedStretch(path) + c.length() / 2));
+            }
         } else if (incident != null && incident.passing(node)) {
             // Past a crash: round the wrecks in the outside lane, slowly.
             if (from.isArterial()) {
@@ -1287,6 +1712,8 @@ public final class VehicleVisualizer {
         PathMover m = new PathMover(c, node, from, c.lane, path, cap, waitAt, shared, target, false);
         m.start = stop;
         m.facing = facing;
+        m.turn = c.plan;
+        m.fromBay = c.plan == Movement.LEFT && from.isArterial() && designed(node) && t.pocket() && c.lane == 0;
         m.ring = ring;
         m.yieldAt = yieldAt;
         m.leaveAt = leaveAt;
@@ -1495,7 +1922,24 @@ public final class VehicleVisualizer {
                 double along = dx * hx + dy * hy;
                 double lateral = Math.abs(dy * hx - dx * hy);
                 double sameWay = Math.cos(Math.toRadians(there.headingDeg() - here.headingDeg()));
-                if (sameWay > 0.7 && along > 0 && along < spacing * 2 + m.car.v * 2 && lateral < MapGeometry.LANE * 0.55) {
+                // On a rebuilt road two lanes can merge inside the intersection: follow a car from
+                // the lane beside as soon as the two paths start to close.
+                boolean merging = designed(m.node) && x.from == m.from && x.target.lane == m.target.lane
+                        && sameRoad(x.target, m.target);
+                if (merging) {
+                    // Two lanes closing into one: whichever has less of the way left is in front,
+                    // and the other follows it as if they were already in the same lane.
+                    double mine = length - m.dist;
+                    double theirs = x.path.length() - x.dist;
+                    if (theirs < mine || theirs == mine && x.car.id < m.car.id) {
+                        double gap = mine - theirs - need(x.car, m.car);
+                        limit = Math.min(limit, safeSpeed(gap, x.car.v));
+                        ceiling = Math.min(ceiling, m.dist + Math.max(0, gap));
+                    }
+                    continue;
+                }
+                double beside = MapGeometry.LANE * 0.55;
+                if (sameWay > 0.7 && along > 0 && along < spacing * 2 + m.car.v * 2 && lateral < beside) {
                     double gap = along - need(x.car, m.car);
                     double theirs = x.car.v * sameWay;
                     limit = Math.min(limit, safeSpeed(gap, theirs));
@@ -1505,8 +1949,9 @@ public final class VehicleVisualizer {
             // A left-turner edges up to the middle and waits there until oncoming traffic has cleared.
             if (!Double.isNaN(m.waitAt) && !m.turning) {
                 boolean oncoming = incident != null && incident.keepsWaiting(m) || oncomingTraffic(m);
-                if (!oncoming && m.dist >= m.waitAt - CREEP_SPEED - 1
-                        && !(m.facing && leftTurnUnderway(m.node, opposite(m.from)))) {
+                // On a green arrow nothing is coming: turn straight through, without stopping in the middle.
+                boolean ready = onArrow(m.node, m.from) || m.dist >= m.waitAt - CREEP_SPEED - 1;
+                if (!oncoming && ready && !(m.facing && facingTurnUnderway(m))) {
                     m.turning = true;
                 } else {
                     limit = Math.min(limit, safeSpeed(m.waitAt - m.dist, oncoming ? 0 : CREEP_SPEED));
@@ -1583,6 +2028,20 @@ public final class VehicleVisualizer {
 
     /** Free distance beyond the end of a path before the last car on the road ahead, and that car's speed. */
     private Room roomBeyond(PathMover m) {
+        Room room = roomBehindLast(m);
+        // A car joining from a slip lane just beyond counts as already in the lane.
+        for (PathMover x : mergingInto(m.target)) {
+            if (x.target.lane == m.target.lane) {
+                double gap = slipAlong(x) - m.target.offset - need(x.car, m.car);
+                if (gap < room.gap) {
+                    room = new Room(gap, x.car.v);
+                }
+            }
+        }
+        return room;
+    }
+
+    private Room roomBehindLast(PathMover m) {
         Target target = m.target;
         if (target.link != null) {
             Car last = target.link.last(target.lane);
@@ -1607,6 +2066,10 @@ public final class VehicleVisualizer {
         c.lane = target.lane;
         c.shift = 1;
         if (target.link != null) {
+            if (designed(target.link.node())) {
+                // A rebuild may have changed the lanes while the car was on its way.
+                c.lane = Math.max(target.link.insideLane(), Math.min(target.link.kerbLane(), c.lane));
+            }
             c.pos = target.link.drawn() - target.offset - overshoot;
             c.plan = target.nextPlan;
             target.link.cars.add(c);
@@ -1630,10 +2093,12 @@ public final class VehicleVisualizer {
             }
         }
         Approach on = approach(m.node, o);
-        SignalTiming.Phase phase = sim.phase(m.node);
-        boolean green = o.isArterial() ? phase.mainDischarges() : phase.crossDischarges();
+        boolean green = discharging(m.node, o);
+        // On a rebuilt road the turner reads the yellow too: a car that is pulling up for it is not coming.
+        boolean yellow = designed(m.node) && sim.indication(m.node, o, Turn.THROUGH) == Indication.YELLOW;
+        boolean slip = on.slip();
         for (Car c : on.cars) {
-            if (c.plan == Movement.JUGHANDLE) {
+            if (c.plan == Movement.JUGHANDLE || slip && c.plan == Movement.RIGHT) {
                 continue;
             }
             PathMover blocker = on.lastIn[Math.min(c.lane, on.lanes() - 1)];
@@ -1650,11 +2115,269 @@ public final class VehicleVisualizer {
             if (c.committed && toLine < c.v * GAP_SECONDS + spacing) {
                 return true;
             }
+            if (yellow && brakingDistance(c.v) <= toLine + 2) {
+                continue;
+            }
             if (green && toLine < Math.max(c.v, on.freeSpeed() * 0.5) * GAP_SECONDS) {
                 return true;
             }
         }
         return false;
+    }
+
+    // ------------------------------------------------------------------ slip lanes
+
+    private static int slipKey(int node, Direction d) {
+        return node * 4 + d.ordinal();
+    }
+
+    /** Room on the slip lane behind the last car on it, and the model has let this car go. */
+    private boolean slipHasRoom(Approach t, Car c) {
+        if (t.credit <= -t.lanes() * DEBT_PER_LANE) {
+            return false;
+        }
+        List<PathMover> list = slips.get(slipKey(t.node(), t.dir()));
+        if (list.isEmpty()) {
+            return true;
+        }
+        PathMover last = list.get(list.size() - 1);
+        return last.dist - (MapGeometry.SLIP_DIVERGE - c.pos) >= need(last.car, c) + c.v * HEADWAY;
+    }
+
+    /** The rearmost slip-lane car still on the stretch that runs along the lane it left, or null. */
+    private PathMover slipTail(int node, Direction d) {
+        List<PathMover> list = slips.get(slipKey(node, d));
+        if (list.isEmpty()) {
+            return null;
+        }
+        PathMover m = list.get(list.size() - 1);
+        return m.dist < m.shared ? m : null;
+    }
+
+    /** Length of the start of a path that still overlaps the lane it leaves. */
+    private static double sharedStretch(Ramp path) {
+        Pose a = path.poseAt(0);
+        double hx = Math.cos(Math.toRadians(a.headingDeg()));
+        double hy = Math.sin(Math.toRadians(a.headingDeg()));
+        for (double d = 0; d < path.length(); d += 2) {
+            Pose p = path.poseAt(d);
+            if (Math.abs((p.x() - a.x()) * hy - (p.y() - a.y()) * hx) > MapGeometry.LANE * 0.8) {
+                return d;
+            }
+        }
+        return path.length();
+    }
+
+    /** A right-turner leaves its approach for the slip lane. That is its departure in the model. */
+    private void enterSlip(Approach t, Car c) {
+        int node = t.node();
+        Direction d = t.dir();
+        Ramp path = geometry.slip(sim, node, d);
+        ExitSide side = MapGeometry.rightTurnExit(d);
+        Approach link = beyondLink[node][side.ordinal()];
+        Target target;
+        if (link != null) {
+            target = new Target(link, null, link.kerbLane(), link.assignPlan(), MapGeometry.SLIP_MERGE);
+        } else {
+            ExitTrack exit = beyondExit[node][side.ordinal()];
+            target = new Target(null, exit, Math.max(0, exit.lanes() - 1), null, MapGeometry.SLIP_MERGE);
+        }
+        PathMover m = new PathMover(c, node, d, c.lane, path, SLIP_SPEED, Double.NaN, sharedStretch(path), target, true);
+        m.slip = true;
+        m.turn = Movement.RIGHT;
+        m.yieldAt = giveWayLine(path) - c.length() / 2 - STOP_CLEAR;
+        m.dist = Math.max(0, MapGeometry.SLIP_DIVERGE - c.pos);
+        c.committed = false;
+        c.target = null;
+        t.credit--;
+        slips.get(slipKey(node, d)).add(m);
+    }
+
+    /**
+     * Where a slip lane's give-way line is, as a distance along it: the last point at which a
+     * vehicle on it is still clear of traffic in the lane it joins.
+     */
+    private static double giveWayLine(Ramp path) {
+        Pose end = path.poseAt(path.length());
+        double hx = Math.cos(Math.toRadians(end.headingDeg()));
+        double hy = Math.sin(Math.toRadians(end.headingDeg()));
+        double clear = MapGeometry.LANE / 2 + MapGeometry.TRUCK_WIDTH / 2 + 0.5 * W;
+        for (double d = path.length(); d > 0; d -= 1) {
+            Pose p = path.poseAt(d);
+            if (Math.abs((p.x() - end.x()) * hy - (p.y() - end.y()) * hx) >= clear) {
+                return d;
+            }
+        }
+        return 0;
+    }
+
+    /** How far a car on the road a slip lane joins is past the edge of the intersection. */
+    private static double alongTarget(Target target, Car c) {
+        return target.link != null ? target.link.drawn() - c.pos : c.pos;
+    }
+
+    private static List<Car> carsOn(Target target) {
+        return target.link != null ? target.link.cars : target.exit.cars;
+    }
+
+    /** Where a slip-lane car counts as being on the road it joins: its landing point, less the path still to go. */
+    private static double slipAlong(PathMover m) {
+        return MapGeometry.SLIP_MERGE - (m.length() - m.dist);
+    }
+
+    /**
+     * True if a slip-lane car can join now: nobody in the kerb lane will reach the place it joins
+     * within the gap it wants, nobody is standing there, and nobody crossing the intersection is
+     * about to arrive in that lane. A car that has waited a few seconds takes a shorter gap, as
+     * the traffic it joins lets it in.
+     */
+    private boolean slipGap(PathMover m) {
+        double at = slipAlong(m);
+        boolean pushing = m.waited > MERGE_PRIORITY_TICKS;
+        double seconds = pushing ? 1.5 : JOIN_GAP_SECONDS;
+        int lane = m.target.lane;
+        for (Car c : carsOn(m.target)) {
+            boolean inLane = c.lane == lane || c.laneFrom == lane && c.shift < 1;
+            if (!inLane) {
+                continue;
+            }
+            double along = alongTarget(m.target, c);
+            double gap = need(c, m.car);
+            // Even a car that is let in leaves the one behind room to brake.
+            double behind = pushing ? c.v + brakingDistance(c.v) : c.v * seconds;
+            if (along > at - gap - behind && along < MapGeometry.SLIP_MERGE + gap) {
+                return false;
+            }
+        }
+        for (PathMover x : crossing) {
+            if (x.ramp || x.target.lane != lane || x.target.link != m.target.link || x.target.exit != m.target.exit) {
+                continue;
+            }
+            if (!Double.isNaN(x.waitAt) && !x.turning) {
+                continue;                            // a left-turner still waiting for its own gap
+            }
+            double along = -(x.length() - x.dist);
+            if (along > at - need(x.car, m.car) - Math.max(x.car.v, x.cap * 0.5) * seconds) {
+                return false;
+            }
+        }
+        // And nobody who has decided to cross the stop line is on the way to that lane.
+        for (Direction o : Direction.values()) {
+            Approach a = approach(m.node, o);
+            for (Car c : a.cars) {
+                if (!c.committed || c.target == null || c.target.lane != lane || !sameRoad(c.target, m.target)) {
+                    continue;
+                }
+                double along = -(c.pos - a.stopPos(c.lane)) - 2 * geometry.boxHalfX(m.node);
+                if (along > at - need(c, m.car) - Math.max(c.v, a.freeSpeed() * 0.5) * seconds) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Free distance past the end of a slip lane before the next car in the lane it joins, and that car's speed. */
+    private Room slipRoom(PathMover m) {
+        double best = Double.MAX_VALUE / 4;
+        double speed = 0;
+        int lane = m.target.lane;
+        for (Car c : carsOn(m.target)) {
+            if (c.lane != lane && !(c.laneFrom == lane && c.shift < halfOut(c))) {
+                continue;
+            }
+            double along = alongTarget(m.target, c);
+            if (along < slipAlong(m)) {
+                continue;                            // behind where this car counts as being: it follows this one
+            }
+            double gap = along - MapGeometry.SLIP_MERGE - need(c, m.car);
+            if (gap < best) {
+                best = gap;
+                speed = c.v;
+            }
+        }
+        return new Room(best, speed);
+    }
+
+    private static List<PathMover> mergingInto(Target target) {
+        return target.link != null ? target.link.mergingIn : target.exit.mergingIn;
+    }
+
+    /**
+     * Slip-lane traffic drives round the corner without stopping for the signal, gives way where
+     * the slip lane joins the other road, and merges into its kerb lane.
+     */
+    private void moveSlips() {
+        for (List<PathMover> list : slips.values()) {
+            if (list.isEmpty()) {
+                continue;
+            }
+            PathMover lead = null;
+            for (Iterator<PathMover> it = list.iterator(); it.hasNext(); ) {
+                PathMover m = it.next();
+                double length = m.length();
+                double limit = Math.min(m.car.v + ACCEL, SLIP_SPEED);
+                double ceiling = Double.MAX_VALUE;
+                if (lead != null) {
+                    double gap = need(lead.car, m.car);
+                    limit = Math.min(limit, followSpeed(lead.dist - m.dist - gap, lead.car.v, HEADWAY));
+                    ceiling = lead.dist - gap;
+                }
+                if (m.dist < m.shared) {
+                    // Still alongside the lane it is leaving: keep behind the cars queued in it.
+                    Approach from = approach(m.node, m.from);
+                    double at = MapGeometry.SLIP_DIVERGE - m.dist;
+                    Car ahead = null;
+                    for (Car c : from.cars) {
+                        boolean inLane = c.lane == m.fromLane || c.laneFrom == m.fromLane && c.shift < halfOut(c);
+                        if (inLane && c.pos < at && (ahead == null || c.pos > ahead.pos)) {
+                            ahead = c;
+                        }
+                    }
+                    if (ahead != null && at - ahead.pos < m.shared + need(ahead, m.car)) {
+                        double gap = need(ahead, m.car);
+                        limit = Math.min(limit, followSpeed(at - ahead.pos - gap, ahead.v, HEADWAY));
+                        ceiling = Math.min(ceiling, m.dist + Math.max(0, at - ahead.pos - gap));
+                    }
+                }
+                // The give-way line: where the slip lane is still clear of the lane it joins.
+                double line = m.yieldAt;
+                if (!m.turning) {
+                    double toLine = line - m.dist;
+                    double zone = brakingDistance(m.car.v + ACCEL) + m.car.v + ACCEL + 4;
+                    if (toLine <= zone && (lead == null || lead.turning) && slipGap(m)) {
+                        m.turning = true;
+                        mergingInto(m.target).add(m);
+                    } else {
+                        limit = Math.min(limit, safeSpeed(toLine, 0));
+                        ceiling = Math.min(ceiling, Math.max(m.dist, line));
+                    }
+                }
+                Room room = null;
+                if (m.turning) {
+                    room = slipRoom(m);
+                    limit = Math.min(limit, safeSpeed(length + room.gap - m.dist, room.speed));
+                    ceiling = Math.min(ceiling, Math.max(m.dist, length + room.gap));
+                }
+                double v = Math.max(0, limit);
+                double next = Math.max(m.dist, Math.min(m.dist + v, ceiling));
+                m.car.v = next - m.dist;
+                m.dist = next;
+                if (!m.turning && m.car.v < 1e-6 && m.dist >= line - 1) {
+                    m.waited++;
+                }
+                if (m.turning && m.dist >= length - 1e-9 && room.gap >= m.dist - length - 1e-9) {
+                    it.remove();
+                    mergingInto(m.target).remove(m);
+                    Car c = m.car;
+                    land(m, m.dist - length);
+                    c.prevPos = c.pos;
+                    c.prevV = c.v;
+                    continue;
+                }
+                lead = m;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ jughandles
@@ -1781,7 +2504,7 @@ public final class VehicleVisualizer {
                         double at = MapGeometry.RAMP_DIVERGE - m.dist;
                         Car ahead = null;
                         for (Car c : from.cars) {
-                            boolean inKerb = c.lane == kerb || c.laneFrom == kerb && c.shift < HALF_OUT;
+                            boolean inKerb = c.lane == kerb || c.laneFrom == kerb && c.shift < halfOut(c);
                             if (inKerb && c.pos < at && (ahead == null || c.pos > ahead.pos)) {
                                 ahead = c;
                             }
@@ -1892,6 +2615,15 @@ public final class VehicleVisualizer {
                     double gap = need(lead, c);
                     limit = Math.min(limit, followSpeed(lead.pos - c.pos - gap, lead.v, HEADWAY));
                     next = Math.min(c.pos + Math.max(0, limit), lead.pos - gap);
+                }
+                // A car joining from a slip lane counts as already in the lane, where it will land.
+                for (PathMover m : e.mergingIn) {
+                    double at = slipAlong(m);
+                    if (m.target.lane == c.lane && at > c.pos) {
+                        double gap = need(m.car, c);
+                        limit = Math.min(limit, followSpeed(at - c.pos - gap, m.car.v, HEADWAY));
+                        next = Math.min(next, Math.min(c.pos + Math.max(0, limit), Math.max(c.pos, at - gap)));
+                    }
                 }
                 next = Math.max(c.pos, next);
                 c.v = next - c.pos;
@@ -2666,6 +3398,11 @@ public final class VehicleVisualizer {
                 add(m.car, ahead -> along(m.path, m.dist + ahead));
             }
         }
+        for (List<PathMover> list : slips.values()) {
+            for (PathMover m : list) {
+                add(m.car, ahead -> along(m.path, m.dist + ahead));
+            }
+        }
         for (PathMover m : crossing) {
             add(m.car, ahead -> ahead == 0 ? pose(m) : along(m.path, m.dist + ahead));
         }
@@ -2779,6 +3516,66 @@ public final class VehicleVisualizer {
         double hy = Math.sin(Math.toRadians(to.headingDeg()));
         double tilt = Math.signum(hx * dy - hy * dx) * 10 * Math.sin(Math.PI * c.shift);
         return new Pose(from.x() + dx * e, from.y() + dy * e, to.headingDeg() + tilt);
+    }
+
+    /** Cars drawn against vehicles in the model, road by road, for diagnosing a failed test. */
+    String census() {
+        StringBuilder b = new StringBuilder();
+        for (Approach t : approaches) {
+            double model = t.link.queue() + t.link.inTransit();
+            int slipping = slips.get(slipKey(t.node(), t.dir())).size();
+            b.append(String.format("%d %s: drawn %d (+%d on slip), model %.0f (queue %.0f), credit %d%n", t.node(), t.dir(),
+                    t.cars.size(), slipping, model, t.link.queue(), t.credit));
+        }
+        b.append("crossing ").append(crossing.size());
+        int leaving = 0;
+        for (ExitTrack e : exits) {
+            leaving += e.cars.size();
+        }
+        return b.append(", leaving ").append(leaving).toString();
+    }
+
+    /** Where a symbol's car is in the picture's bookkeeping, for diagnosing a failed test. */
+    String describe(long id) {
+        for (Approach t : approaches) {
+            for (Car c : t.cars) {
+                if (c.id == id) {
+                    return "approach " + t.node() + " " + t.dir() + " lane " + c.lane + " from " + c.laneFrom
+                            + " shift " + c.shift + " pos " + c.pos + " v " + c.v + " plan " + c.plan
+                            + (c.committed ? " committed" : "") + " of " + t.lanes() + " lanes";
+                }
+            }
+        }
+        for (Map.Entry<Integer, List<PathMover>> e : slips.entrySet()) {
+            for (PathMover m : e.getValue()) {
+                if (m.car.id == id) {
+                    return "slip " + m.node + " " + m.from + " dist " + m.dist + " of " + m.length() + " v " + m.car.v
+                            + (m.turning ? " merging" : " waited " + m.waited) + " into lane " + m.target.lane;
+                }
+            }
+        }
+        for (Map.Entry<Integer, List<PathMover>> e : ramps.entrySet()) {
+            for (PathMover m : e.getValue()) {
+                if (m.car.id == id) {
+                    return "jughandle " + m.node + " " + m.from + " dist " + m.dist + " of " + m.length();
+                }
+            }
+        }
+        for (PathMover m : crossing) {
+            if (m.car.id == id) {
+                return "crossing " + m.node + " " + m.from + " lane " + m.fromLane + " " + m.turn + " dist " + m.dist
+                        + " of " + m.length() + " v " + m.car.v + " waitAt " + m.waitAt + (m.turning ? " turning" : "")
+                        + " into lane " + m.target.lane + (m.target.link != null ? " of a link" : " of an exit");
+            }
+        }
+        for (ExitTrack e : exits) {
+            for (Car c : e.cars) {
+                if (c.id == id) {
+                    return "exit " + e.side + " " + e.node + " lane " + c.lane + " pos " + c.pos + " v " + c.v;
+                }
+            }
+        }
+        return "gone";
     }
 
     /** Deterministic pseudo-random value in [0, 1) from two integers. */

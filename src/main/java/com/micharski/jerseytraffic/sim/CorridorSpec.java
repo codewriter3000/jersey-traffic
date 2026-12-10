@@ -22,6 +22,9 @@ import java.util.Map;
  * @param jughandles       true if left turns off the state route at a signal are made by jughandle;
  *                         false if they are made at the intersection, from the inside lane, across
  *                         oncoming traffic
+ * @param flushMedian      true for a route the player can rebuild: its two directions are separated
+ *                         by a 12 ft painted median that left-turn bays are cut into, and every
+ *                         intersection has an {@link IntersectionDesign}
  */
 public record CorridorSpec(
         String routeName,
@@ -34,7 +37,17 @@ public record CorridorSpec(
         double[] eastboundVph,
         double[] westboundVph,
         boolean divided,
-        boolean jughandles) {
+        boolean jughandles,
+        boolean flushMedian) {
+
+    /** A state route as built: its layout is fixed. */
+    public CorridorSpec(String routeName, double freeSpeedMps, double entryLengthM, double crossLengthM,
+                        double[] segmentLengthsM, List<IntersectionSpec> intersections,
+                        Map<DayPeriod, Curve> curves, double[] eastboundVph, double[] westboundVph,
+                        boolean divided, boolean jughandles) {
+        this(routeName, freeSpeedMps, entryLengthM, crossLengthM, segmentLengthsM, intersections, curves,
+                eastboundVph, westboundVph, divided, jughandles, false);
+    }
 
     /** A divided state route with jughandles, the New Jersey standard. */
     public CorridorSpec(String routeName, double freeSpeedMps, double entryLengthM, double crossLengthM,
@@ -58,6 +71,14 @@ public record CorridorSpec(
         requirePeriods(westboundVph, "westbound");
         intersections = List.copyOf(intersections);
         curves = new EnumMap<>(curves);
+        if (flushMedian && (divided || jughandles)) {
+            throw new IllegalArgumentException("a route with a painted median has no barrier and no jughandles");
+        }
+        for (IntersectionSpec is : intersections) {
+            if (flushMedian != (is.design() != null)) {
+                throw new IllegalArgumentException("intersections have a design on a rebuildable route, and only there");
+            }
+        }
     }
 
     static void requirePeriods(double[] v, String what) {
@@ -68,6 +89,18 @@ public record CorridorSpec(
 
     public int size() {
         return intersections.size();
+    }
+
+    /** True if the player can rebuild this route's intersections ({@link #flushMedian}). */
+    public boolean designed() {
+        return flushMedian;
+    }
+
+    /** Length of each approach to an intersection, metres, in {@link Direction} order. */
+    public double[] approachLengthsM(int i) {
+        double eb = i == 0 ? entryLengthM : segmentLengthsM[i - 1];
+        double wb = i == size() - 1 ? entryLengthM : segmentLengthsM[i];
+        return new double[] {eb, wb, crossLengthM, crossLengthM};
     }
 
     /** Free-flow travel time of the segment between intersection {@code i} and {@code i + 1}. */
@@ -119,6 +152,8 @@ public record CorridorSpec(
      * @param southboundVph   cross-street demand heading south, one value per {@link DayPeriod}
      * @param skewDeg         how far the cross street is from square to the route, degrees (0 = a
      *                        right-angle crossing; 40 = the streets meet at 50 degrees)
+     * @param design          the layout and phasing at the start, on a route the player can rebuild;
+     *                        null elsewhere
      */
     public record IntersectionSpec(
             String name,
@@ -131,7 +166,17 @@ public record CorridorSpec(
             double crossToWestShare,
             double[] northboundVph,
             double[] southboundVph,
-            double skewDeg) {
+            double skewDeg,
+            IntersectionDesign design) {
+
+        /** An intersection whose layout is fixed. */
+        public IntersectionSpec(String name, int mainLanes, int crossLanes, SignalPlan defaultPlan,
+                                double rightShare, double jughandleShare, double crossToEastShare,
+                                double crossToWestShare, double[] northboundVph, double[] southboundVph,
+                                double skewDeg) {
+            this(name, mainLanes, crossLanes, defaultPlan, rightShare, jughandleShare, crossToEastShare,
+                    crossToWestShare, northboundVph, southboundVph, skewDeg, null);
+        }
 
         /** A square crossing. */
         public IntersectionSpec(String name, int mainLanes, int crossLanes, SignalPlan defaultPlan,

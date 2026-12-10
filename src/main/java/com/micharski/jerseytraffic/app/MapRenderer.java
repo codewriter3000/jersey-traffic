@@ -7,6 +7,8 @@ import com.micharski.jerseytraffic.game.Level;
 import com.micharski.jerseytraffic.sim.CorridorSpec;
 import com.micharski.jerseytraffic.sim.Direction;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 import com.micharski.jerseytraffic.sim.Link;
 import com.micharski.jerseytraffic.sim.SignalTiming;
 import com.micharski.jerseytraffic.sim.StatsCollector;
@@ -44,17 +46,43 @@ final class MapRenderer {
         double animSeconds;
         /** How far into the next simulation tick to draw the cars, 0 to 1 (see VehicleVisualizer#symbols(double)). */
         double vehicleAlpha = 1;
+        /**
+         * A road to draw in place of the session's: what a measure would build, or the draft in
+         * the road editor. It carries no traffic, so vehicles, queues and scores are left off.
+         * {@link #geometry} must be the geometry made for it. Null when the live road is drawn.
+         */
+        FlowSimulation proposal;
+        /** Lettered across the top of the map while a proposal is drawn. */
+        String banner;
+        /** Drawn over the road and its furniture, under the sheet border: the road editor's handles. */
+        java.util.function.Consumer<GraphicsContext> overlay;
+        /** True to ring the selected intersection under the overlay too (the editor's handles stand in for it otherwise). */
+        boolean overlayWithSelection;
+
+        FlowSimulation sim() {
+            return proposal != null ? proposal : session.sim();
+        }
     }
 
     private final Theme theme;
     private final Sprites sprites;
     private final RoadRenderer roads;
+    /**
+     * Draws the road a rebuild is putting in, over the road in the field, as far as the work
+     * has got. {@link #stagedRoad} is the field's layout with every design under construction
+     * already in place; it is made again whenever an order is placed or a rebuild opens.
+     */
+    private final RoadRenderer stagedRoads;
+    private FlowSimulation stagedRoad;
+    private MapGeometry stagedGeometry;
+    private String stagedKey = "";
     private final SignalRenderer signals;
 
     MapRenderer(Theme theme, Sprites sprites) {
         this.theme = theme;
         this.sprites = sprites;
         this.roads = new RoadRenderer(theme);
+        this.stagedRoads = new RoadRenderer(theme);
         this.signals = new SignalRenderer(theme);
     }
 
@@ -66,20 +94,33 @@ final class MapRenderer {
         drawGrain(gc, w, h);
         drawGrid(gc, w, h, f.camera);
         if (f.session != null) {
-            f.geometry.syncSkew(f.session.sim());
+            f.geometry.syncSkew(f.sim());
             drawDistricts(gc, f, boil, false);
             drawRoads(gc, f, boil);
             drawDimensions(gc, f, boil);
             drawDistricts(gc, f, boil, true);
-            drawQueues(gc, f, boil);
-            drawVehicles(gc, f);
-            drawScene(gc, f);
-            drawFurniture(gc, f, boil);
-            drawSelection(gc, f, boil);
-            drawNight(gc, w, h, f.session.hourOfDay());
-            if (darkness(f.session.hourOfDay()) > 0) {
-                signals.draw(gc, f, true);           // lit lamps glow through the night wash
+            if (f.proposal == null) {
+                drawQueues(gc, f, boil);
+                drawVehicles(gc, f);
+                drawScene(gc, f);
             }
+            drawFurniture(gc, f, boil);
+            if (f.overlay == null || f.overlayWithSelection) {
+                drawSelection(gc, f, boil);
+            }
+            if (f.overlay != null) {
+                f.overlay.accept(gc);
+            }
+            if (f.proposal == null) {
+                // A proposal is a drawing, not the road at this hour: it is shown in daylight.
+                drawNight(gc, w, h, f.session.hourOfDay());
+                if (darkness(f.session.hourOfDay()) > 0) {
+                    signals.draw(gc, f, true);       // lit lamps glow through the night wash
+                }
+            }
+        }
+        if (f.banner != null) {
+            drawBanner(gc, w, h, f.banner);
         }
         drawSheet(gc, w, h, f, boil);
         if (f.session != null) {
@@ -128,7 +169,26 @@ final class MapRenderer {
     // ------------------------------------------------------------------ helpers
 
     private static int mainLanes(FlowSimulation sim, int node) {
-        return sim.approach(node, Direction.EB).lanes();
+        return MapGeometry.boxLanes(sim, node);
+    }
+
+    /** A plan stamp across the top of the map, under the key map: "PREVIEW: ROUNDABOUT AT MILL LANE". */
+    private void drawBanner(GraphicsContext gc, double w, double h, String text) {
+        double size = Math.max(10, Math.min(15, w / 46));
+        gc.setFont(theme.bold(size));
+        double tw = Math.min(w - 24, text.length() * size * 0.62 + 22);
+        double y = topInset(w, h) + 10 + size;
+        double x = w / 2;
+        gc.setFill(theme.color("paper", 0.92));
+        gc.fillRect(x - tw / 2, y - size * 0.95, tw, size * 1.9);
+        gc.setStroke(theme.color("blue"));
+        gc.setLineWidth(1.6);
+        gc.strokeRect(x - tw / 2, y - size * 0.95, tw, size * 1.9);
+        gc.strokeRect(x - tw / 2 + 3, y - size * 0.95 + 3, tw - 6, size * 1.9 - 6);
+        gc.setFill(theme.color("blue"));
+        gc.setTextAlign(TextAlignment.CENTER);
+        gc.setTextBaseline(VPos.CENTER);
+        gc.fillText(text, x, y, tw - 14);
     }
 
     private static double halfY(MapGeometry geo, FlowSimulation sim, int node) {
@@ -193,12 +253,15 @@ final class MapRenderer {
     // ------------------------------------------------------------------ roads
 
     private void drawRoads(GraphicsContext gc, Frame f, long boil) {
-        FlowSimulation sim = f.session.sim();
+        FlowSimulation sim = f.sim();
         MapGeometry geo = f.geometry;
         Camera cam = f.camera;
         int n = geo.size();
         CorridorSpec spec = geo.spec();
         roads.draw(gc, sim, geo, cam);
+        if (f.proposal == null) {
+            drawConstruction(gc, f);
+        }
 
         // Street name at the end of each north leg. When the key map or zoom buttons would cover
         // it, it slides down the leg and sits on a paper patch, like a label on a cut-off sheet.
@@ -307,10 +370,98 @@ final class MapRenderer {
         gc.fillRect(cx - width / 2, cy - height / 2, width, height);
     }
 
+    // ------------------------------------------------------------------ rebuilds under way
+
+    /**
+     * How far along the route a rebuild has got, as world x from and to: the new road goes in
+     * from the intersection outwards, reaching the far end of everything it changes as the work
+     * zone closes. Null if nothing is being rebuilt there.
+     */
+    private static double[] builtSpan(Frame f, int i) {
+        GameSession session = f.session;
+        IntersectionDesign to = session.pendingDesign(i);
+        IntersectionDesign from = session.sim().design(i);
+        if (to == null || from == null) {
+            return null;
+        }
+        double p = session.constructionProgress(i);
+        MapGeometry geo = f.geometry;
+        double x = geo.nodeX(i);
+        return new double[] {x - p * rebuildReach(geo, i, Direction.EB, from, to),
+                x + p * rebuildReach(geo, i, Direction.WB, from, to)};
+    }
+
+    /** How far from the middle of an intersection a rebuild changes the road on the side one state-route approach comes in from. */
+    private static double rebuildReach(MapGeometry geo, int i, Direction d, IntersectionDesign from,
+                                       IntersectionDesign to) {
+        ApproachDesign a = from.approach(d);
+        ApproachDesign b = to.approach(d);
+        double m = MapGeometry.WORLD_PER_METER;
+        double box = geo.boxHalfX(i);
+        // Always the box, the corners and the slip lanes off the cross street.
+        double reach = box + 50 * m;
+        if (a.lanes() != b.lanes()) {
+            return Math.max(reach, Math.abs(geo.nodeX(i) - geo.approachStartX(i, d)));
+        }
+        if (a.leftBayM() != b.leftBayM() || a.rightBayM() != b.rightBayM()) {
+            int longest = Math.max(Math.max(a.leftBayM(), b.leftBayM()), Math.max(a.rightBayM(), b.rightBayM()));
+            reach = Math.max(reach, box + longest * m + MapGeometry.BAY_TAPER + 10 * m);
+        }
+        if (a.slip() != b.slip()) {
+            reach = Math.max(reach, box + MapGeometry.SLIP_DIVERGE + 10 * m);
+        }
+        return reach;
+    }
+
+    /** The part of each rebuild that has been built so far, drawn over the road in the field. */
+    private void drawConstruction(GraphicsContext gc, Frame f) {
+        GameSession session = f.session;
+        FlowSimulation sim = session.sim();
+        int n = f.geometry.size();
+        StringBuilder key = new StringBuilder();
+        boolean any = false;
+        for (int i = 0; i < n; i++) {
+            IntersectionDesign pending = session.pendingDesign(i);
+            any |= pending != null;
+            key.append(pending == null ? 0 : System.identityHashCode(pending)).append(':')
+                    .append(System.identityHashCode(sim.design(i))).append(':').append(sim.control(i)).append(',');
+        }
+        if (!any) {
+            stagedRoad = null;
+            stagedGeometry = null;
+            stagedKey = "";
+            return;
+        }
+        if (!key.toString().equals(stagedKey)) {
+            stagedKey = key.toString();
+            stagedRoad = sim.drawingCopy();
+            for (int i = 0; i < n; i++) {
+                if (session.pendingDesign(i) != null && stagedRoad.design(i) != null) {
+                    stagedRoad.sketchDesign(i, session.pendingDesign(i));
+                }
+            }
+            stagedGeometry = new MapGeometry(f.geometry.spec());
+            stagedGeometry.syncSkew(stagedRoad);
+        }
+        Camera cam = f.camera;
+        double h = gc.getCanvas().getHeight();
+        gc.save();
+        gc.beginPath();
+        for (int i = 0; i < n; i++) {
+            double[] span = builtSpan(f, i);
+            if (span != null) {
+                gc.rect(cam.sx(span[0]), 0, (span[1] - span[0]) * cam.zoom(), h);
+            }
+        }
+        gc.clip();
+        stagedRoads.draw(gc, stagedRoad, stagedGeometry, cam);
+        gc.restore();
+    }
+
     // ------------------------------------------------------------------ traffic
 
     private void drawQueues(GraphicsContext gc, Frame f, long boil) {
-        FlowSimulation sim = f.session.sim();
+        FlowSimulation sim = f.sim();
         MapGeometry geo = f.geometry;
         Camera cam = f.camera;
         double jam = sim.config().jamSpacingMeters();
@@ -426,11 +577,14 @@ final class MapRenderer {
 
     private void drawFurniture(GraphicsContext gc, Frame f, long boil) {
         GameSession session = f.session;
-        FlowSimulation sim = session.sim();
+        FlowSimulation sim = f.sim();
         MapGeometry geo = f.geometry;
         Camera cam = f.camera;
         ThemeMode mode = theme.mode();
         signals.draw(gc, f, false);
+        if (f.proposal != null) {
+            return;
+        }
         // Furniture symbols are kept to a readable size whatever the zoom.
         double head = Math.max(12, Math.min(26, 6 * cam.zoom()));
         for (int i = 0; i < geo.size(); i++) {
@@ -453,11 +607,25 @@ final class MapRenderer {
                     sprites.draw(gc, SpriteNames.WORK_ZONE_BARREL, (frame + k) % barrel.frames(), mode,
                             cam.sx(geo.warpX(x + Math.cos(a) * (bx + 16), by)), cam.sy(by), bw, 0);
                 }
+                // A rebuild goes in from the intersection outwards: barrels mark how far the paving has got.
+                double[] built = builtSpan(f, i);
+                if (built != null) {
+                    for (double front : built) {
+                        if (Math.abs(front - x) < bx + 24) {
+                            continue;               // still inside the ring round the box
+                        }
+                        for (int side : new int[] {-1, 1}) {
+                            sprites.draw(gc, SpriteNames.WORK_ZONE_BARREL, (frame + side + 1) % barrel.frames(), mode,
+                                    cam.sx(geo.warpX(front, side * (half + 6))), cam.sy(side * (half + 6)), bw, 0);
+                        }
+                    }
+                }
                 gc.setFill(theme.color("amber"));
                 gc.setFont(theme.bold(labelSize(cam, 10)));
                 gc.setTextAlign(TextAlignment.CENTER);
                 gc.setTextBaseline(VPos.TOP);
-                gc.fillText("WORK ZONE " + Math.round(session.constructionHoursLeft(i)) + "h",
+                String progress = built == null ? "" : "  " + Math.round(session.constructionProgress(i) * 100) + "% BUILT";
+                gc.fillText("WORK ZONE " + Math.round(session.constructionHoursLeft(i)) + "h" + progress,
                         cam.sx(geo.warpX(x, half + 62)), cam.sy(half + 62));
             }
             drawCrash(gc, f, i, boil);
@@ -543,7 +711,7 @@ final class MapRenderer {
 
     /** What is going on at the scripted crash scene, lettered off the north-east corner of the intersection. */
     private void drawSceneLabel(GraphicsContext gc, Frame f, int i) {
-        FlowSimulation sim = f.session.sim();
+        FlowSimulation sim = f.sim();
         com.micharski.jerseytraffic.sim.Scene scene = sim.scene();
         if (scene == null) {
             return;
@@ -592,7 +760,7 @@ final class MapRenderer {
             return;
         }
         Camera cam = f.camera;
-        double half = halfY(f.geometry, f.session.sim(), f.selected);
+        double half = halfY(f.geometry, f.sim(), f.selected);
         double r = Math.max(26, (half + 30) * cam.zoom());
         double cx = cam.sx(f.geometry.drawX(f.selected));
         double cy = cam.sy(0);

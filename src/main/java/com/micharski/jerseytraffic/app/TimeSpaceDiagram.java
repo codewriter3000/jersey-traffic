@@ -1,9 +1,13 @@
 package com.micharski.jerseytraffic.app;
 
 import com.micharski.jerseytraffic.sim.CorridorSpec;
+import com.micharski.jerseytraffic.sim.Direction;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
 import com.micharski.jerseytraffic.sim.SignalPlan;
 import com.micharski.jerseytraffic.sim.SignalTiming;
 import com.micharski.jerseytraffic.sim.SimConfig;
+import com.micharski.jerseytraffic.sim.StageTiming;
+import com.micharski.jerseytraffic.sim.Turn;
 import javafx.geometry.VPos;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.text.TextAlignment;
@@ -24,6 +28,28 @@ final class TimeSpaceDiagram {
      */
     static void draw(GraphicsContext gc, double w, double h, Theme theme, CorridorSpec spec, SimConfig cfg,
                      SignalPlan[] plans, int selected, long boil) {
+        draw(gc, w, h, theme, spec, cfg, plans, new IntersectionDesign[plans.length], selected, boil);
+    }
+
+    /**
+     * When the eastbound through traffic at a signal has its green: seconds after the plan's
+     * offset that it starts, and how long it lasts. On a signal with stages of the player's own
+     * that is the through group's window, which a leading left-turn stage pushes back.
+     */
+    private static int[] green(SignalPlan p, IntersectionDesign design, SimConfig cfg) {
+        if (design == null) {
+            return new int[] {0, SignalTiming.mainGreenSeconds(p, cfg)};
+        }
+        return StageTiming.window(design, p, cfg, Direction.EB, Turn.THROUGH);
+    }
+
+    /**
+     * @param plans      plan to draw for each signal (drafts), or null where there is no signal
+     * @param designs    the stages of each signal on a route the player can rebuild; null entries elsewhere
+     * @param selected   highlighted row, or -1
+     */
+    static void draw(GraphicsContext gc, double w, double h, Theme theme, CorridorSpec spec, SimConfig cfg,
+                     SignalPlan[] plans, IntersectionDesign[] designs, int selected, long boil) {
         gc.setFill(theme.color("paper"));
         gc.fillRect(0, 0, w, h);
         int n = plans.length;
@@ -76,8 +102,9 @@ final class TimeSpaceDiagram {
         if (plans[0] != null) {
             gc.setStroke(theme.color("blue"));
             SignalPlan p = plans[0];
+            int lead = green(p, designs[0], cfg)[0];
             for (int k = -2; k * p.cycleSeconds() < window; k++) {
-                double t0 = p.offsetSeconds() + (double) k * p.cycleSeconds();
+                double t0 = p.offsetSeconds() + lead + (double) k * p.cycleSeconds();
                 Pencil.dashed(gc, left + t0 * pxPerSec, rowY[0], left + (t0 + total) * pxPerSec, rowY[n - 1], 5, 3,
                         400 + k, boil, 0.3);
             }
@@ -85,8 +112,9 @@ final class TimeSpaceDiagram {
         if (plans[n - 1] != null) {
             gc.setStroke(theme.color("amber"));
             SignalPlan p = plans[n - 1];
+            int lead = green(p, designs[n - 1], cfg)[0];
             for (int k = -2; k * p.cycleSeconds() < window; k++) {
-                double t0 = p.offsetSeconds() + (double) k * p.cycleSeconds();
+                double t0 = p.offsetSeconds() + lead + (double) k * p.cycleSeconds();
                 Pencil.dashed(gc, left + t0 * pxPerSec, rowY[n - 1], left + (t0 + total) * pxPerSec, rowY[0], 5, 3,
                         500 + k, boil, 0.3);
             }
@@ -101,12 +129,12 @@ final class TimeSpaceDiagram {
             if (p == null) {
                 continue;
             }
-            int green = SignalTiming.mainGreenSeconds(p, cfg);
+            int[] green = green(p, designs[i], cfg);
             gc.setStroke(theme.color("green"));
             gc.setLineWidth(i == selected ? 6 : 4);
             for (int k = -1; k * p.cycleSeconds() < window; k++) {
-                double t0 = p.offsetSeconds() + (double) k * p.cycleSeconds();
-                gc.strokeLine(left + t0 * pxPerSec, y, left + (t0 + green) * pxPerSec, y);
+                double t0 = p.offsetSeconds() + green[0] + (double) k * p.cycleSeconds();
+                gc.strokeLine(left + t0 * pxPerSec, y, left + (t0 + green[1]) * pxPerSec, y);
             }
         }
         gc.restore();

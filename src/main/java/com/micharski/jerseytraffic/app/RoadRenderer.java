@@ -2,6 +2,8 @@ package com.micharski.jerseytraffic.app;
 
 import com.micharski.jerseytraffic.sim.Direction;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 import com.micharski.jerseytraffic.viz.MapGeometry;
 import java.util.ArrayList;
 import java.util.List;
@@ -351,6 +353,13 @@ final class RoadRenderer {
             for (Direction d : Direction.values()) {
                 b.append(',').append(sim.approach(i, d).lanes());
             }
+            IntersectionDesign design = sim.design(i);
+            if (design != null) {
+                for (Direction d : Direction.values()) {
+                    ApproachDesign a = design.approach(d);
+                    b.append('|').append(a.leftBayM()).append('.').append(a.rightBayM()).append(a.slip() ? 's' : '-');
+                }
+            }
             b.append(';');
         }
         return b.toString();
@@ -381,6 +390,8 @@ final class RoadRenderer {
         private final List<Op> islands = new ArrayList<>();
         private final List<Op> curbs = new ArrayList<>();
         private final List<Op> marks = new ArrayList<>();
+        /** Turn bays and slip lanes of a rebuilt layout, laid over the plain road. */
+        private final List<Op> extras = new ArrayList<>();
         private final List<Op> signs = new ArrayList<>();
 
         /** One jughandle: its path, the side of the route it is on, and where it meets the cross street. */
@@ -432,6 +443,9 @@ final class RoadRenderer {
             for (RampInfo r : ramps) {
                 ramp(r);
             }
+            if (geo.flush()) {
+                rebuiltLayout();
+            }
             List<Op> all = new ArrayList<>();
             all.addAll(road);
             all.addAll(shoulders);
@@ -440,6 +454,7 @@ final class RoadRenderer {
             all.addAll(islands);
             all.addAll(curbs);
             all.addAll(marks);
+            all.addAll(extras);
             all.addAll(signs);
             return all;
         }
@@ -450,8 +465,20 @@ final class RoadRenderer {
             return sim.control(i) == FlowSimulation.Control.SIGNAL;
         }
 
+        /** Lanes each way the intersection is laid out for: the widest of the legs that meet at it. */
         private int ml(int i) {
-            return sim.approach(i, Direction.EB).lanes();
+            return MapGeometry.boxLanes(sim, i);
+        }
+
+        private ApproachDesign design(int i, Direction d) {
+            IntersectionDesign design = sim.design(i);
+            return design == null ? null : design.approach(d);
+        }
+
+        /** The approach whose kerb runs into this corner has a right-turn bay there. */
+        private boolean bayAtCorner(int i, double sx, double sy) {
+            ApproachDesign a = sx < 0 && sy > 0 ? design(i, Direction.EB) : sx > 0 && sy < 0 ? design(i, Direction.WB) : null;
+            return a != null && a.rightBay() && !a.slip();
         }
 
         private int crossLanes(int i) {
@@ -488,7 +515,7 @@ final class RoadRenderer {
         /** Curb of the state route at the corner of intersection i on one side and quadrant. */
         private double cornerCurb(int i, double sx, double sy) {
             int k = sx < 0 ? i : i + 1;
-            return geo.mainHalfWidth(lanesAt(k, sy));
+            return geo.mainHalfWidth(lanesAt(k, sy) + (bayAtCorner(i, sx, sy) ? 1 : 0));
         }
 
         private boolean nearRamp(double x, double y, double within) {
@@ -849,6 +876,161 @@ final class RoadRenderer {
             curbs.add(curb(arc));
         }
 
+        // -------------------------------------------------------------- rebuilt layouts
+
+        /**
+         * A route the player can rebuild: the painted median with its hatching, the left-turn bays
+         * cut into it, right-turn bays beside the kerb lane, and slip lanes round the corners.
+         */
+        private void rebuiltLayout() {
+            List<double[]> bare = new ArrayList<>();        // stretches of median with no hatching
+            for (int i = 0; i < n; i++) {
+                double reach = geo.boxHalfX(i) + 1;
+                bare.add(new double[] {geo.nodeX(i) - reach, geo.nodeX(i) + reach});
+                if (!signal(i) || sim.design(i) == null) {
+                    continue;
+                }
+                for (Direction d : new Direction[] {Direction.EB, Direction.WB}) {
+                    ApproachDesign a = design(i, d);
+                    double s = d == Direction.EB ? 1 : -1;
+                    double stop = geo.stopLineX(i, d);
+                    if (a.leftBay()) {
+                        double back = stop - s * a.leftBayM() * MapGeometry.WORLD_PER_METER;
+                        double nose = back - s * MapGeometry.BAY_TAPER;
+                        bare.add(new double[] {Math.min(stop, nose), Math.max(stop, nose)});
+                        leftBay(s, stop, back, nose);
+                    }
+                    if (a.rightBay() && !a.slip()) {
+                        rightBay(i, s, stop, a);
+                    }
+                }
+                for (Direction d : Direction.values()) {
+                    if (design(i, d).slip()) {
+                        slipLane(i, d);
+                    }
+                }
+            }
+            // Diagonal hatching, leaning towards oncoming traffic, every 8 m.
+            double h = median / 2 - LINE * 1.5;
+            double step = 8 * MapGeometry.WORLD_PER_METER;
+            for (double x = left + step; x < right - step; x += step) {
+                boolean skip = false;
+                for (double[] b : bare) {
+                    skip |= x + h > b[0] && x - h < b[1];
+                }
+                if (!skip) {
+                    extras.add(new Stroke(List.of(new double[] {x - h, h}, new double[] {x + h, -h}), "marking_yellow",
+                            LINE, 0, 0, 0, false, true, true));
+                }
+            }
+        }
+
+        /** A left-turn bay in the median: s is +1 eastbound (south side), -1 westbound. */
+        private void leftBay(double s, double stop, double back, double nose) {
+            double edge = s * (median / 2 - LINE / 2);       // the yellow line beside the through lanes
+            // That line becomes the white lane line between the bay and the lane beside it.
+            extras.add(new Stroke(List.of(new double[] {nose, edge}, new double[] {stop, edge}), "road", LINE * 1.8, 0,
+                    0, 0, false, true, false));
+            extras.add(new Stroke(List.of(new double[] {back, s * median / 2}, new double[] {stop, s * median / 2}),
+                    "marking_white", LINE, 1.0, 0, 0, false, true, true));
+            // The hatched median closes on a diagonal where the bay opens.
+            extras.add(new Stroke(List.of(new double[] {nose, edge}, new double[] {back, -edge}), "marking_yellow",
+                    LINE, 1.0, 0, 0, false, true, false));
+            extras.add(rect(stop, -s * (median / 2 - LINE), stop + s * MapGeometry.STOP_BAR, s * median / 2,
+                    "marking_white", true));
+            double length = Math.abs(stop - back);
+            for (double at : new double[] {8 * FT + 6, length - 10}) {
+                if (at > 8 && at <= length - 4) {
+                    arrowInto(extras, new double[] {stop - s * at, 0}, s, 0, true);
+                }
+            }
+        }
+
+        /** A right-turn bay beside the kerb lane, opening over a taper. */
+        private void rightBay(int i, double s, double stop, ApproachDesign a) {
+            int lanes = a.lanes();
+            double edge = median / 2 + lanes * LANE;         // right edge of the kerb lane
+            double back = stop - s * a.rightBayM() * MapGeometry.WORLD_PER_METER;
+            double nose = back - s * MapGeometry.BAY_TAPER;
+            double end = geo.nodeX(i) - s * (geo.crossHalf(i) + R_CORNER - LAP);   // where the corner return starts
+            double inner = geo.mainHalfWidth(lanes);
+            double outer = geo.mainHalfWidth(lanes + 1);
+            List<double[]> pavement = new ArrayList<>();
+            pavement.add(new double[] {nose, s * (edge - LINE)});
+            pavement.add(new double[] {end, s * (edge - LINE)});
+            pavement.add(new double[] {end, s * outer});
+            pavement.add(new double[] {back, s * outer});
+            pavement.add(new double[] {nose, s * inner});
+            extras.add(polygon(pavement, "road", false));
+            extras.add(curb(List.of(new double[] {nose, s * inner}, new double[] {back, s * outer},
+                    new double[] {end, s * outer})));
+            // Lane line beside the kerb lane: dotted across the taper, solid along the bay.
+            extras.add(new Stroke(List.of(new double[] {nose, s * edge}, new double[] {back, s * edge}), "marking_white",
+                    LINE, 1.0, DOT, DOT_GAP, false, true, true));
+            extras.add(new Stroke(List.of(new double[] {back, s * edge}, new double[] {stop, s * edge}), "marking_white",
+                    LINE, 1.0, 0, 0, false, true, true));
+            double ye = s * (edge + LANE + LINE / 2);
+            extras.add(new Stroke(List.of(new double[] {back, ye}, new double[] {stop, ye}), "marking_white", LINE, 1.0,
+                    0, 0, false, true, true));
+            extras.add(rect(stop, s * edge, stop + s * MapGeometry.STOP_BAR, s * (edge + LANE), "marking_white", true));
+            double length = Math.abs(stop - back);
+            if (length > 14) {
+                arrowInto(extras, new double[] {stop - s * (8 * FT + 6), s * (edge + LANE / 2)}, s, 0, false);
+            }
+        }
+
+        /** A slip lane: its roadway round the corner, the island it leaves, and the give-way line at its end. */
+        private void slipLane(int i, Direction d) {
+            List<double[]> pts = densify(geo.slip(sim, i, d).roadway(), 1.0);
+            double half = MapGeometry.SLIP_WIDTH / 2;
+            extras.add(new Stroke(pts, "road", MapGeometry.SLIP_WIDTH, 0, 0, 0, false, true, false));
+            double sx = d == Direction.EB || d == Direction.SB ? -1 : 1;
+            double sy = d == Direction.EB || d == Direction.NB ? 1 : -1;
+            double cornerX = geo.nodeX(i) + sx * geo.crossHalf(i);
+            double cornerY = sy * cornerCurb(i, sx, sy);
+            // The island: what is left of the corner between the slip lane and the two roads.
+            List<double[]> island = new ArrayList<>();
+            for (double[] p : offset(pts, -half)) {
+                if (sy * p[1] > Math.abs(cornerY) + 0.6 && sx * (p[0] - cornerX) > 0.6) {
+                    island.add(p);
+                }
+            }
+            if (island.size() >= 3) {
+                double[] first = island.get(0);
+                double[] last = island.get(island.size() - 1);
+                boolean fromRoute = d.isArterial();
+                // Close it along the two curbs it sits between.
+                island.add(fromRoute ? new double[] {cornerX + sx * 0.6, last[1]} : new double[] {last[0], cornerY + sy * 0.6});
+                island.add(new double[] {cornerX + sx * 0.6, cornerY + sy * 0.6});
+                island.add(fromRoute ? new double[] {first[0], cornerY + sy * 0.6} : new double[] {cornerX + sx * 0.6, first[1]});
+                extras.add(polygon(island, "concrete", false));
+                extras.add(new Stroke(island, "road_edge", CURB, 1.0, 0, 0, true, false, false));
+            }
+            // Outer curb, where the slip lane is clear of both roads.
+            keepRuns(offset(pts, half), p -> sy * p[1] > Math.abs(cornerY) - 0.3 && sx * (p[0] - cornerX) > -0.3
+                    || !onRoute(p) && !onCrossStreet(i, p), run -> extras.add(curb(run)));
+            // Give-way line where it joins the road it turns into.
+            double[] end = pts.get(pts.size() - 1);
+            double[] before = pts.get(Math.max(0, pts.size() - 16));
+            double dx = end[0] - before[0];
+            double dy = end[1] - before[1];
+            double len = Math.hypot(dx, dy);
+            if (len > 1e-6) {
+                List<double[]> inner = offset(pts, -half);
+                double[] at = inner.get(Math.max(0, inner.size() - 16));
+                double[] out = offset(pts, half).get(Math.max(0, pts.size() - 16));
+                extras.add(new Stroke(List.of(at, out), "marking_white", LINE * 1.5, 1.0, DOT, DOT, false, true, true));
+            }
+        }
+
+        private boolean onRoute(double[] p) {
+            return Math.abs(p[1]) < curbAt(p[0], p[1] >= 0 ? 1 : -1) + 0.3;
+        }
+
+        private boolean onCrossStreet(int i, double[] p) {
+            return Math.abs(p[0] - geo.nodeX(i)) < geo.crossHalfUpstream(i) + 0.3;
+        }
+
         // -------------------------------------------------------------- roundabouts
 
         private void roundabout(int i) {
@@ -955,6 +1137,11 @@ final class RoadRenderer {
         // -------------------------------------------------------------- shapes
 
         private void arrow(double[] at, double dx, double dy, boolean leftTurn) {
+            arrowInto(marks, at, dx, dy, leftTurn);
+        }
+
+        /** A turn arrow: to the left, or (mirrored) to the right. */
+        private void arrowInto(List<Op> into, double[] at, double dx, double dy, boolean leftTurn) {
             // Lane-use arrow, about 8 ft long, in (forward, left) feet from its tail.
             double[][] shape = {{0, -0.5}, {5, -0.5}, {5, 2.5}, {6.2, 2.5}, {4.5, 4.6}, {2.8, 2.5}, {4, 2.5},
                 {4, 0.5}, {0, 0.5}};
@@ -965,11 +1152,11 @@ final class RoadRenderer {
             double[] ys = new double[shape.length];
             for (int k = 0; k < shape.length; k++) {
                 double u = (shape[k][0] - 3) * scale;
-                double v = (shape[k][1] - (leftTurn ? 1.5 : 0)) * scale;
+                double v = (shape[k][1] - 1.5) * scale * (leftTurn ? 1 : -1);
                 xs[k] = at[0] + dx * u + lx * v;
                 ys[k] = at[1] + dy * u + ly * v;
             }
-            marks.add(new Fill(xs, ys, "marking_white", true));
+            into.add(new Fill(xs, ys, "marking_white", true));
         }
 
         private static Fill rect(double x0, double y0, double x1, double y1, String role, boolean detail) {

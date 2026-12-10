@@ -1,7 +1,7 @@
 # TODO
 
 Known gaps in the MVP, most important first within each group. Nothing here blocks playing
-Contract 1 or Contract 2 on the desktop.
+Contracts 1 to 3 on the desktop.
 
 ## Not verified
 
@@ -16,6 +16,15 @@ Contract 1 or Contract 2 on the desktop.
   for about half a minute at 1x on the Android emulator, not played through by a person. The
   moment of the collision itself lasts 2 to 3 traffic seconds (under half a second at 1x) and
   was only seen in still frames.
+- **The road editor by hand, and on a touchscreen.** Contract 3's editor was driven by the
+  scripted smoke test with synthetic mouse events (taps on the road, badges and corners, a
+  grip dragged out and back) at desktop and phone window sizes. Nobody has dragged a grip
+  with a mouse or a finger, and the green tint under the mouse was only seen in a
+  screenshot. On a phone the road is a few pixels wide: a tap on it adds a lane where a
+  finger may have meant to pan or select, so try it there.
+- **Contract 3 and the editor on Android.** The Java 17 compile guard passes
+  (`mvn -Pandroid compile`), but the APK was not rebuilt or run on the emulator after this
+  round of work.
 - **Keyboard shortcuts** (`Space`, `P`, `1`, `2`, `4`, `8`, `T`) and **press-and-hold on the
   steppers** are implemented but not covered by the UI smoke test, which fires button actions.
 - **Mouse-wheel zoom and drag-to-pan on the desktop** are implemented; only tap-to-select is
@@ -50,7 +59,18 @@ Contract 1 or Contract 2 on the desktop.
 - **One timing plan for the whole day.** Real corridors run AM, midday and PM plans. The
   alternating-offset solution works because it serves both directions; time-of-day plans would
   add depth.
-- **Two-phase signals only.** No protected turn phases, pedestrian phases or actuation.
+- **Stages of your own only in Contract 3.** Contracts 1 and 2 keep two-phase signals. No
+  pedestrian phases or actuation anywhere.
+- **Contract 3's slip lane is the margin, not a requirement.** In step, with Mill Lane's
+  lanes and Ferry Rd's left-turn lanes, scores 69-70 against a pass mark of 70: renewed on
+  some seeds without the Depot Rd slip lane. A green arrow at Ferry Rd adds nothing over the
+  bays alone. Raise the left-turn share or the truck stream if either should be required.
+- **Only the state route's lanes can be redrawn.** Cross streets keep their lanes and their
+  left-turn lane; they take slip lanes, heads and stages only.
+- **The editor has no undo.** DISCARD DRAFT goes back to the road in the field; single steps
+  are undone by hand. Drafts are lost when the contract ends.
+- **A rebuild cannot be changed or cancelled once ordered,** and an intersection in a work
+  zone cannot be drawn up again (not even its stages) until it opens.
 - **Bike lanes are not offered.** The rule exists in `measures.properties`; the flow model has
   no bicycles, so it is switched off for Level 1.
 - **Favorability has no per-district breakdown.** One number covers both towns.
@@ -65,8 +85,10 @@ Contract 1 or Contract 2 on the desktop.
   (favorability 63-69, 4.1 crashes a year); realignment plus the safety upgrade just renews
   (58-64, 6.2). Each alone fails the crash limit. Signal retiming barely matters there, so the
   contract does not use the skills Contract 1 taught.
-- **Only two contracts.** `levels/contracts.properties` lists them; a third needs only a new
-  properties file.
+- **Only three contracts.** `levels/contracts.properties` lists them; another needs only a new
+  properties file. Contract 3 has no successor.
+- **The tour does not cover the road editor.** Contract 3's briefing names the DESIGN tab and
+  the panel carries a hint under each tool; nothing walks the player through it.
 
 ## Simulation
 
@@ -85,6 +107,13 @@ Contract 1 or Contract 2 on the desktop.
 - **Induced demand reacts to capacity only**, not to measured travel time, and only on the two
   arterial directions.
 - **Widening adds a lane at one intersection's approaches**, not along a segment.
+- **Two flow models.** Intersections the player can redraw (Contract 3) use lane groups,
+  gap-seeking left turns, bays and lane drops; Contracts 1 and 2 keep the older
+  capacity-factor model so their balance did not move. They should be one model.
+- **Left turns that give way are coarse.** None while the oncoming queue discharges, a fixed
+  quarter of a lane's rate afterwards whatever the oncoming flow, two sneakers on yellow.
+- **A new through lane opens all at once** when the work zone clears; a rebuild's work zone
+  slows only its own intersection, not the length of road being paved.
 - **Crashes are dramatized.** Crash events happen 20 times as often as the predicted yearly
   rate (`events.compression` in `safety.properties`), so a few happen in a week. The predicted
   rate on the HUD and in the renewal terms is the real model; the events are not.
@@ -109,15 +138,28 @@ Contract 1 or Contract 2 on the desktop.
   yet. There is also a few seconds of overlap at the moment an intersection is converted, when
   cars caught inside the new circle drive out.
 - **Some road details are left out.** No right-turn lanes or lane-use arrows on the state
-  route, no sidewalks, no curb ramps, no signal mast arms, and no MUTCD signs besides STOP. A
+  route in Contracts 1 and 2, no sidewalks, no curb ramps, and no MUTCD signs besides STOP. A
   roundabout's splitter islands follow the cross street's left-turn widening, so they are
   longer than usual (about 65 m). STOP signs and signal heads are drawn larger than life.
 - **Skewed legs are stretched.** The drawing tilts the cross street by stretching it along
   its length (1.31 times at 40 degrees) so lanes keep their true width. Cars on a tilted leg
   therefore look a little faster and further apart than on a square one.
 - **Realignment makes the drawing jump.** When the work order completes, the crossing snaps
-  from 40 degrees to square; there is no animation. The camera's pan limits are not
-  recalculated after the change.
+  from 40 degrees to its new curve; there is no animation (only rebuilds from the road editor
+  are drawn going in). The camera's pan limits are not recalculated after the change.
+- **A rebuild is drawn going in, but traffic ignores it.** The new layout is revealed from the
+  intersection outwards over the 24 hours; cars keep to the old lanes until it opens, so
+  where a lane is being taken away they drive over fresh hatching for a day. The new signal
+  heads appear only when it opens.
+- **A preview hides the traffic** while the game runs on underneath it. It shows the layout
+  only: no estimate of what the measure would do to queues or crashes on the map.
+- **Slip-lane islands are plain triangles,** with no rounded noses, and a slip lane's
+  give-way line is drawn but no YIELD sign.
+- **Pedestrian signals at a staged signal follow the two-phase timing,** so with a left-turn
+  stage the WALK can come up a few seconds early.
+- **The editor's handles assume a square crossing.** Contract 3 has no skew; on a skewed
+  crossing taps are mapped back through the warp only approximately.
+- **Work-zone labels can cover district names** under an intersection.
 - **A skewed crossing has one overlap.** A sweep of 12 one-hour runs found one car-pair tick
   of overlap, during a lane change on the tilted north leg.
 - **Crash labels can cover other labels** on a phone screen, for example the street name.
@@ -138,7 +180,7 @@ Contract 1 or Contract 2 on the desktop.
   the side street for most of the "10 minutes" and take about 9 of them to drive it.
 - **The camera move to the crash cannot be switched off,** and it does not zoom back out
   afterwards.
-- **No right turn on red.** Cars wait for green to turn right.
+- **No right turn on red.** Cars wait for green to turn right, unless there is a slip lane.
 - **Pedestrian signals are scenery.** They count down correctly for the signal timing, but
   there are no pedestrians, no push buttons and no pedestrian phase in the model.
 - **Signal hardware is generic.** Every signal gets the same mast-arm layout and the cabinet

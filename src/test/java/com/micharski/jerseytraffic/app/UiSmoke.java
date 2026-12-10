@@ -6,7 +6,12 @@ import com.micharski.jerseytraffic.game.MeasureType;
 import com.micharski.jerseytraffic.game.PlaySpeed;
 import com.micharski.jerseytraffic.game.Safety;
 import com.micharski.jerseytraffic.game.Solutions;
+import com.micharski.jerseytraffic.game.Solutions3;
+import com.micharski.jerseytraffic.sim.Direction;
+import com.micharski.jerseytraffic.sim.FlowSimulation;
 import com.micharski.jerseytraffic.sim.SignalPlan;
+import com.micharski.jerseytraffic.sim.Turn;
+import com.micharski.jerseytraffic.viz.MapGeometry;
 import com.micharski.jerseytraffic.theme.ThemeMode;
 import javafx.application.Platform;
 import javafx.event.Event;
@@ -14,6 +19,7 @@ import javafx.geometry.Bounds;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.Label;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
@@ -185,6 +191,9 @@ public class UiSmoke extends JerseyTrafficApp {
 
     private void auditButtons(String where) throws Exception {
         String problem = fx(() -> {
+            // Buttons made a moment ago (the editor's stage grid) have no size until they are laid out.
+            scene().getRoot().applyCss();
+            scene().getRoot().layout();
             for (Node n : scene().getRoot().lookupAll(".button")) {
                 boolean shown = n.getScene() != null;
                 for (Node a = n; a != null && shown; a = a.getParent()) {
@@ -373,6 +382,13 @@ public class UiSmoke extends JerseyTrafficApp {
     // ------------------------------------------------------------------ the script
 
     private void script() throws Exception {
+        if (getParameters().getRaw().contains("--only=contract3")) {
+            // A short run while working on Contract 3: straight to it from the briefing.
+            pause(800);
+            click("contract-level3");
+            contractThree(false);
+            return;
+        }
         pause(700);
         log("window " + scene().getWidth() + " x " + scene().getHeight());
 
@@ -670,9 +686,32 @@ public class UiSmoke extends JerseyTrafficApp {
         while (fx(p::selected) != site) {
             click("next");
         }
+        check(fx(() -> scene().lookup("#tab-DESIGN")) == null, "Contract 2 has no road editor: that starts with Contract 3");
         click("tab-MEASURES");
+        // Every predefined project is drawn on the map before it is confirmed.
+        check(!fx(p::previewing), "the map shows the road in the field until a project is picked");
+        click("measure-REALIGNMENT");
+        pause(900);
+        check(fx(p::previewing) && fx(p::pendingOrder) == MeasureType.REALIGNMENT,
+                "picking REALIGN CROSS STREET previews it on the map");
+        check(fx(() -> p.drawnRoad().skewDeg(site)) == 0.0 && fx(() -> p.drawnGeometry().realigned(site)),
+                "the preview squares the crossing on a curve");
+        check(fx(() -> s.sim().skewDeg(site)) == 40.0, "the road in the field is untouched by the preview");
+        check(fx(() -> ((Label) scene().lookup("#confirm-text")).getText()).contains("THE MAP SHOWS THE ROAD AS IT WOULD BE BUILT"),
+                "the confirmation says the map is showing the proposal");
+        snap("contract-2-realignment-preview");
+        click("measure-SAFETY_UPGRADE");
+        check(!fx(p::previewing), "a project that leaves the layout alone has nothing to preview");
+        click("measure-ROUNDABOUT");
+        pause(900);
+        check(fx(p::previewing) && fx(() -> p.drawnRoad().control(site)) == FlowSimulation.Control.ROUNDABOUT,
+                "picking ROUNDABOUT CONVERSION previews the roundabout");
+        snap("contract-2-roundabout-preview");
+        click("cancel-order");
+        check(!fx(p::previewing), "CANCEL puts the road in the field back on the map");
         click("measure-ROUNDABOUT");
         click("confirm-order");
+        check(!fx(p::previewing), "confirming the order ends the preview");
         check(fx(() -> s.underConstruction(site)) == MeasureType.ROUNDABOUT, "a roundabout is ordered at Hollow Brook Rd");
         advance(p, fx(() -> s.config().sim().secondsPerClockHour()) * 17L);
         check(fx(() -> s.sim().skewDeg(site)) == 0.0 && fx(() -> s.isRoundabout(site)),
@@ -689,6 +728,275 @@ public class UiSmoke extends JerseyTrafficApp {
                 + report.card().favorability() + ", crashes " + report.card().crashesAfter() + ")");
         check(report.card().renewal().terms().size() == 2, "Contract 2 has two renewal terms");
         snap("contract-2-report");
+        contractThree(true);
+    }
+
+    /** Fires a press, a drag in steps and a release across a node, in its own coordinates (call on the FX thread). */
+    private void dragLocal(String id, double x0, double y0, double x1, double y1) {
+        Node node = scene().lookup(id);
+        int steps = 8;
+        for (int k = 0; k <= steps + 1; k++) {
+            javafx.event.EventType<MouseEvent> type = k == 0 ? MouseEvent.MOUSE_PRESSED
+                    : k == steps + 1 ? MouseEvent.MOUSE_RELEASED : MouseEvent.MOUSE_DRAGGED;
+            double f = Math.min(1.0, k / (double) steps);
+            javafx.geometry.Point2D q = node.localToScene(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+            Event.fireEvent(node, new MouseEvent(type, q.getX(), q.getY(), q.getX(), q.getY(), MouseButton.PRIMARY, 1,
+                    false, false, false, false, type != MouseEvent.MOUSE_RELEASED, false, false, true, false,
+                    true, null));
+        }
+    }
+
+    /** Where a point of the road on the map (square-layout world coordinates) is on the map canvas. */
+    private double[] onMap(PlayScreen p, double wx, double wy) throws Exception {
+        return fx(() -> {
+            double[] w = p.drawnGeometry().warp(wx, wy);
+            return new double[] {p.camera().sx(w[0]), p.camera().sy(w[1])};
+        });
+    }
+
+    private void goTo(PlayScreen p, int i) throws Exception {
+        for (int guard = 0; guard < 12 && fx(p::selected) != i; guard++) {
+            click("next");
+        }
+        pause(900);                                 // the map glides there
+    }
+
+    /**
+     * Contract 3: five signals out of step and a road with three faults. The signals are put in
+     * step from the TIMING tab; the road is redrawn in the editor (a lane by a tap on the map, a
+     * turn lane by a drag, a left-turn phase, a slip lane by a tap on a corner), built over a
+     * day, and the contract is renewed.
+     */
+    private void contractThree(boolean fromReport) throws Exception {
+        if (fromReport) {
+            click("next-contract");
+        }
+        check(fx(() -> level().id()).equals("level3"), fromReport
+                ? "NEXT CONTRACT after Contract 2 opens Contract 3's briefing" : "the CONTRACT 3 button opens its briefing");
+        snap("briefing-contract-3");
+        click("begin");
+        PlayScreen p = play();
+        GameSession s = p.session();
+        click("speed-PAUSED");
+        int n = fx(() -> s.sim().size());
+        double m = MapGeometry.WORLD_PER_METER;
+        check(fx(() -> scene().lookup("#tab-DESIGN")) instanceof Button, "Contract 3 has a DESIGN tab");
+        java.util.Set<Integer> cycles = new java.util.TreeSet<>();
+        for (int i = 0; i < n; i++) {
+            int at = i;
+            cycles.add(fx(() -> s.sim().plan(at).cycleSeconds()));
+        }
+        check(cycles.size() >= 4, "the signals start out of step, on cycles of " + cycles + " s");
+        advance(p, fx(() -> s.config().sim().secondsPerClockHour()) * 2L);
+        fxRun(() -> p.showAt(Solutions3.MILL, 900));
+        pause(1500);
+        snap("contract-3-out-of-step");
+
+        // Put the signals in step: one cycle, alternate offsets.
+        List<GameCommand> answer = Solutions3.full(s.level());
+        for (int i = 0; i < n; i++) {
+            goTo(p, i);
+            dial(p, i, ((GameCommand.Retime) answer.get(i)).plan(), false);
+        }
+        click("issue-all");
+        for (int i = 0; i < n; i++) {
+            int at = i;
+            check(fx(() -> s.sim().plan(at)).equals(((GameCommand.Retime) answer.get(at)).plan()),
+                    "signal " + (i + 1) + " is retimed to the common cycle");
+        }
+
+        // Mill Lane: the missing lane each way. Eastbound by a tap on the map, westbound from the panel.
+        goTo(p, Solutions3.MILL);
+        click("tab-DESIGN");
+        pause(1200);
+        check(fx(p::editing) && !fx(() -> p.editor().changed(Solutions3.MILL)), "the DESIGN tab opens the road editor on the road as built");
+        check(fx(p::speed) == PlaySpeed.PAUSED, "the clock is stopped in the editor");
+        auditButtons("the road editor (lanes)");
+        snap("contract-3-editor-open");
+        check(fx(() -> p.editor().draft(Solutions3.MILL).eb().lanes()) == 1, "Mill Lane has one lane each way");
+        double stopEb = fx(() -> p.drawnGeometry().stopLineX(Solutions3.MILL, Direction.EB));
+        double[] plus = fx(() -> p.editor().handlePoint("SEGMENT_ADD", Solutions3.MILL, Direction.EB));
+        check(plus != null && plus[0] > 0 && plus[0] < fx(p::mapWidth), "the road up to Mill Lane has a + in view, close in as the editor opens");
+        fxRun(() -> tapLocal("#map", plus[0], plus[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).eb().lanes()) == 2, "tapping the + beside the road adds an eastbound lane");
+        check(fx(() -> p.drawnRoad().approach(Solutions3.MILL, Direction.EB).lanes()) == 2
+                        && fx(() -> s.sim().approach(Solutions3.MILL, Direction.EB).lanes()) == 1,
+                "the map shows the draft; the road in the field is as it was");
+        double[] minus = onMap(p, stopEb - 18 * m, fx(() -> p.drawnGeometry().mainLaneOffset(0)));
+        fxRun(() -> tapLocal("#map", minus[0], minus[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).eb().lanes()) == 1, "tapping - on a lane at the stop line takes it out");
+
+        // The quick way: with another intersection selected, tap the road between two intersections.
+        goTo(p, Solutions3.FERRY);
+        fxRun(() -> p.showAt(Solutions3.MILL, 1500));
+        pause(1500);
+        double ferryX = fx(() -> p.drawnGeometry().nodeX(Solutions3.FERRY));
+        double millX = fx(() -> p.drawnGeometry().nodeX(Solutions3.MILL));
+        double depotX = fx(() -> p.drawnGeometry().nodeX(Solutions3.DEPOT));
+        double[] south = onMap(p, ferryX + (millX - ferryX) * 0.3, fx(() -> p.drawnGeometry().mainLaneOffset(0)));
+        check(fx(() -> p.editor().hover(south[0], south[1])) && !fx(() -> p.editor().hover(south[0], south[1]))
+                        && fx(() -> p.editor().hoverOff()),
+                "the stretch of road under the mouse lights up before the click");
+        fxRun(() -> p.editor().hover(south[0], south[1]));
+        pause(300);
+        snap("contract-3-editor-hover");
+        fxRun(() -> p.editor().hoverOff());
+        fxRun(() -> tapLocal("#map", south[0], south[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).eb().lanes()) == 2 && fx(p::selected) == Solutions3.MILL,
+                "one tap on the eastbound side between Ferry Rd and Mill Lane adds the lane there, and selects Mill Lane");
+        check(!fx(() -> p.editor().changed(Solutions3.FERRY)), "the intersection that was selected is not changed by it");
+        goTo(p, Solutions3.FERRY);
+        fxRun(() -> p.showAt(Solutions3.MILL, 1500));
+        pause(1500);
+        double[] north = onMap(p, millX + (depotX - millX) * 0.6, -fx(() -> p.drawnGeometry().mainLaneOffset(0)));
+        fxRun(() -> tapLocal("#map", north[0], north[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).wb().lanes()) == 2 && fx(p::selected) == Solutions3.MILL,
+                "one tap on the westbound side between Mill Lane and Depot Rd adds the lane there");
+        // Each stretch has a - and a + of its own, whichever intersection is selected.
+        goTo(p, Solutions3.DEPOT);
+        fxRun(() -> p.showAt(Solutions3.MILL, 1500));
+        pause(1500);
+        double[] less = fx(() -> p.editor().handlePoint("SEGMENT_REMOVE", Solutions3.MILL, Direction.WB));
+        check(less != null && less[0] > 0 && less[0] < fx(p::mapWidth), "the stretch from Depot Rd to Mill Lane has a - in view");
+        fxRun(() -> tapLocal("#map", less[0], less[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).wb().lanes()) == 1 && fx(p::selected) == Solutions3.MILL,
+                "the - at the middle of a stretch takes a lane out of it");
+        double[] more = fx(() -> p.editor().handlePoint("SEGMENT_ADD", Solutions3.MILL, Direction.WB));
+        fxRun(() -> tapLocal("#map", more[0], more[1]));
+        check(fx(() -> p.editor().draft(Solutions3.MILL).wb().lanes()) == 2, "and the + beside it puts one back");
+        // A lane on a stretch that belongs to another intersection: both drafts are on the map, one button orders both.
+        double[] east = onMap(p, millX + (depotX - millX) * 0.5, fx(() -> p.drawnGeometry().mainLaneOffset(0)));
+        int depotLanes = fx(() -> p.editor().draft(Solutions3.DEPOT).eb().lanes());
+        fxRun(() -> tapLocal("#map", east[0], east[1]));
+        check(fx(() -> p.editor().draft(Solutions3.DEPOT).eb().lanes()) == depotLanes + 1 && fx(p::selected) == Solutions3.DEPOT,
+                "a tap on the eastbound side between Mill Lane and Depot Rd adds a lane to the road up to Depot Rd");
+        check(fx(() -> p.drawnRoad().approach(Solutions3.MILL, Direction.EB).lanes()) == 2
+                        && fx(() -> p.drawnRoad().approach(Solutions3.DEPOT, Direction.EB).lanes()) == depotLanes + 1,
+                "the map shows the drafts for both intersections at once");
+        Button all = (Button) fx(() -> scene().lookup("#confirm-all-designs"));
+        check(fx(all::isVisible) && fx(all::getText).startsWith("CONFIRM ALL DRAFTS (2)"),
+                "CONFIRM ALL DRAFTS offers both in one press");
+        pause(400);
+        snap("contract-3-editor-stretches");
+        auditButtons("the road editor (drafts at two intersections)");
+        double[] back = fx(() -> p.editor().handlePoint("SEGMENT_REMOVE", Solutions3.DEPOT, Direction.EB));
+        fxRun(() -> tapLocal("#map", back[0], back[1]));
+        check(!fx(() -> p.editor().changed(Solutions3.DEPOT)) && fx(all::getText).startsWith("CONFIRM ALL DRAFTS (1)"),
+                "taking the lane out again drops the draft for Depot Rd; Mill Lane's is still waiting");
+        goTo(p, Solutions3.MILL);
+        fxRun(() -> p.showAt(Solutions3.MILL, 360));
+        pause(1200);
+        check(fx(() -> p.editor().draft(Solutions3.MILL)).equals(Solutions3.millLanes(fx(() -> s.sim().design(Solutions3.MILL)))),
+                "the draft for Mill Lane has two lanes each way");
+        String quote = fx(() -> ((Label) scene().lookup("#design-quote")).getText());
+        check(quote.contains("EB: ADD 1 LANE") && quote.contains("WB: ADD 1 LANE") && quote.contains("24 h OF CONSTRUCTION"),
+                "the draft is priced item by item, with a day's construction");
+        snap("contract-3-editor-lanes");
+        double before = fx(() -> s.ledger().remaining());
+        click("confirm-design");
+        check(fx(() -> s.underConstruction(Solutions3.MILL)) == MeasureType.REBUILD
+                        && fx(() -> s.pendingDesign(Solutions3.MILL)) != null && fx(() -> s.ledger().remaining()) < before,
+                "CONFIRM orders the rebuild at Mill Lane and charges for it");
+        check(!fx(p::editing), "an intersection under construction cannot be drawn up again until it opens");
+
+        // Ferry Rd: left-turn lanes (one dragged out on the map), doghouse heads, a left-turn phase.
+        goTo(p, Solutions3.FERRY);
+        check(fx(p::editing), "the editor moves to Ferry Rd");
+        double stopFerry = fx(() -> p.drawnGeometry().stopLineX(Solutions3.FERRY, Direction.EB));
+        double[] grip = onMap(p, stopFerry - 6 * m, 0);
+        double[] pulled = onMap(p, stopFerry - 60 * m, 0);
+        fxRun(() -> dragLocal("#map", grip[0], grip[1], pulled[0], pulled[1]));
+        check(fx(() -> p.editor().draft(Solutions3.FERRY).eb().leftBayM()) == 60,
+                "dragging the grip out of the stop line builds a 60 m left-turn lane ("
+                        + fx(() -> p.editor().draft(Solutions3.FERRY).eb().leftBayM()) + " m)");
+        fxRun(() -> dragLocal("#map", pulled[0], pulled[1], grip[0], grip[1]));
+        check(fx(() -> p.editor().draft(Solutions3.FERRY).eb().leftBayM()) == 0, "dragging it back to the stop line removes it");
+        fxRun(() -> dragLocal("#map", grip[0], grip[1], pulled[0], pulled[1]));
+        for (int k = 0; k < 4; k++) {
+            click("wb-left-plus");
+        }
+        check(fx(() -> p.editor().draft(Solutions3.FERRY).wb().leftBayM()) == 60, "the panel's stepper builds the westbound one");
+        snap("contract-3-editor-turn-lanes");
+        click("tool-SIGNALS");
+        click("left-phase-main");
+        click("stage-1-more");
+        click("stage-1-more");
+        check(fx(() -> p.editor().draft(Solutions3.FERRY)).equals(Solutions3.ferryLefts(fx(() -> s.sim().design(Solutions3.FERRY)))),
+                "ADD LEFT-TURN PHASE hangs doghouse heads and adds a stage for both left turns");
+        check(fx(() -> scene().lookup("#stage-0-EB-LEFT").getStyleClass().contains("jt-go"))
+                        && !fx(() -> scene().lookup("#stage-0-EB-THROUGH").getStyleClass().contains("jt-go")),
+                "the stage grid shows the left turns alone in stage 1");
+        auditButtons("the road editor (signals)");
+        pause(400);
+        snap("contract-3-editor-signals");
+        fxRun(() -> p.reveal(scene().lookup("#stage-block-0")));
+        pause(300);
+        snap("contract-3-editor-stages");
+        click("stage-0-WB-LEFT");
+        check(!fx(() -> p.editor().draft(Solutions3.FERRY).stages().get(0).green(Direction.WB, Turn.LEFT))
+                        && !fx(() -> scene().lookup("#confirm-design").isDisabled()),
+                "a movement is taken out of a stage with a tap; the westbound left turn still has its permitted green");
+        click("stage-0-WB-LEFT");
+        // Left as a draft: it is ordered together with Depot Rd's, below.
+
+        // Depot Rd: a slip lane for the right turns off the cross street, by a tap on its corner.
+        goTo(p, Solutions3.DEPOT);
+        click("tool-SLIP");
+        double[] corner = fx(() -> {
+            MapGeometry geo = p.drawnGeometry();
+            double out = MapGeometry.CORNER_RADIUS * 0.9;
+            double h = geo.mainHalfWidth(MapGeometry.boxLanes(p.drawnRoad(), Solutions3.DEPOT));
+            return new double[] {geo.nodeX(Solutions3.DEPOT) + geo.crossHalf(Solutions3.DEPOT) + out, h + out};
+        });
+        double[] tapAt = onMap(p, corner[0], corner[1]);
+        fxRun(() -> tapLocal("#map", tapAt[0], tapAt[1]));
+        check(fx(() -> p.editor().draft(Solutions3.DEPOT).nb().slip()), "tapping the south-east corner adds a slip lane for northbound right turns");
+        auditButtons("the road editor (slip lanes)");
+        pause(400);
+        snap("contract-3-editor-slip");
+        check(fx(() -> p.editor().draftCount()) == 2 && fx(() -> p.editor().changed(Solutions3.FERRY)),
+                "the draft for Ferry Rd is kept while Depot Rd is drawn up");
+        double funds = fx(() -> s.ledger().remaining());
+        click("confirm-all-designs");
+        check(fx(() -> s.underConstruction(Solutions3.FERRY)) == MeasureType.REBUILD
+                        && fx(() -> s.underConstruction(Solutions3.DEPOT)) == MeasureType.REBUILD
+                        && fx(() -> p.editor().draftCount()) == 0 && fx(() -> s.ledger().remaining()) < funds,
+                "CONFIRM ALL DRAFTS orders the rebuilds at Ferry Rd and Depot Rd in one press");
+
+        // A day of construction: the new road goes in from each intersection outwards.
+        click("tab-TIMING");
+        check(!fx(p::previewing), "leaving the editor puts the live road back on the map");
+        long hour = fx(() -> s.config().sim().secondsPerClockHour());
+        advance(p, hour * 12);
+        fxRun(() -> p.selectAndShow(Solutions3.MILL));
+        fxRun(() -> p.showAt(Solutions3.MILL, 420));
+        pause(1500);
+        double built = fx(() -> s.constructionProgress(Solutions3.MILL));
+        check(built > 0.45 && built < 0.55, String.format("twelve hours in, Mill Lane is half built (%.0f%%)", built * 100));
+        snap("contract-3-construction");
+        advance(p, hour * 13);
+        check(fx(() -> s.underConstruction(Solutions3.MILL)) == null && fx(() -> s.sim().approach(Solutions3.MILL, Direction.EB).lanes()) == 2,
+                "after 24 hours Mill Lane opens with two lanes each way");
+        check(fx(() -> s.sim().design(Solutions3.FERRY).eb().leftBayM()) == 60
+                        && fx(() -> s.sim().design(Solutions3.FERRY).stages().size()) == 3,
+                "Ferry Rd opens with its left-turn lanes and three stages");
+        check(fx(() -> s.sim().design(Solutions3.DEPOT).nb().slip()), "Depot Rd opens with its slip lane");
+        fxRun(() -> p.selectAndShow(Solutions3.FERRY));
+        fxRun(() -> p.showAt(Solutions3.FERRY, 170));
+        pause(1500);
+        snap("contract-3-ferry-rebuilt");
+        fxRun(() -> p.selectAndShow(Solutions3.DEPOT));
+        fxRun(() -> p.showAt(Solutions3.DEPOT, 260));
+        pause(1500);
+        snap("contract-3-depot-rebuilt");
+
+        advance(p, fx(s::durationTicks));
+        pause(600);
+        ReportScreen report = fx(() -> (ReportScreen) current());
+        pause(1800);
+        check(report.card().passed(), "Contract 3, signals in step and the road rebuilt, is RENEWED (favorability "
+                + report.card().favorability() + ")");
+        snap("contract-3-report");
     }
 
     /** Presses stepper buttons until the draft matches. */

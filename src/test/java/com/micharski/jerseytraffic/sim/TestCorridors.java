@@ -62,6 +62,24 @@ public final class TestCorridors {
         return new CorridorSpec("TEST", 20, 400, 300, segments, nodes, flatCurves(), constant(ebVph), constant(wbVph));
     }
 
+    /**
+     * A corridor of {@code n} identical signals on a route the player can rebuild: a painted
+     * median, no jughandles, and the plain two-stage design at every intersection.
+     */
+    public static CorridorSpec designed(int n, double segmentM, SignalPlan plan, double ebVph, double wbVph,
+                                        double crossVph, double right, double left, double crossEast,
+                                        double crossWest) {
+        List<IntersectionSpec> nodes = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            nodes.add(new IntersectionSpec("X" + (i + 1), 2, 1, plan, right, left, crossEast, crossWest,
+                    constant(crossVph), constant(crossVph), 0, IntersectionDesign.standard(2, 1)));
+        }
+        double[] segments = new double[n - 1];
+        java.util.Arrays.fill(segments, segmentM);
+        return new CorridorSpec("TEST", 20, 400, 300, segments, nodes, flatCurves(), constant(ebVph),
+                constant(wbVph), false, false, true);
+    }
+
     public static FlowSimulation sim(SimConfig cfg, CorridorSpec spec) {
         return new FlowSimulation(cfg, spec, 8.0, 42L);
     }

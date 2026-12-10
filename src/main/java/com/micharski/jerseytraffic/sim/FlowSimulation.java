@@ -1,6 +1,7 @@
 package com.micharski.jerseytraffic.sim;
 
 import com.micharski.jerseytraffic.sim.CorridorSpec.IntersectionSpec;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +34,13 @@ public final class FlowSimulation {
         SignalPlan plan;
         double capacityFactor = 1.0;
         double skewDeg;
+        /** Layout and phasing on a route the player can rebuild; null where the layout is fixed. */
+        IntersectionDesign design;
+        /** The signal groups' colours ({@link StageTiming#masks}) at {@link #masksTick}. */
+        int masks;
+        long masksTick = -1;
+        /** Share of the cycle each approach's through group is green, by direction; null when stale. */
+        double[] throughRatio;
         Link eb;
         Link wb;
         Link nb;
@@ -42,6 +50,7 @@ public final class FlowSimulation {
             this.spec = spec;
             this.plan = spec.defaultPlan();
             this.skewDeg = spec.skewDeg();
+            this.design = spec.design() == null ? null : spec.design().normalized();
         }
 
         Link approach(Direction d) {
@@ -81,6 +90,8 @@ public final class FlowSimulation {
     private final double[] arrivals;
     private final double[] space;
     private long tick;
+    /** A copy made to draw a proposal from ({@link #drawingCopy}): it has a layout but is never run. */
+    private boolean drawing;
 
     /** Intersection a crash scene is scheduled for, or -1; the latest tick it should happen by. */
     private int sceneNode = -1;
@@ -101,18 +112,32 @@ public final class FlowSimulation {
                 throw new IllegalArgumentException("default plan out of limits at " + is.name());
             }
             Node node = new Node(is);
+            if (node.design != null) {
+                List<String> problems = node.design.problems(spec.approachLengthsM(i), is.crossLanes());
+                if (!problems.isEmpty() || !StageTiming.valid(node.design, node.plan, cfg)) {
+                    throw new IllegalArgumentException("design cannot be built at " + is.name() + ": " + problems);
+                }
+            }
+            int ebLanes = node.design == null ? is.mainLanes() : node.design.eb().lanes();
+            int wbLanes = node.design == null ? is.mainLanes() : node.design.wb().lanes();
             boolean first = i == 0;
             boolean last = i == n - 1;
             double ebLength = first ? spec.entryLengthM() : spec.segmentLengthsM()[i - 1];
             double wbLength = last ? spec.entryLengthM() : spec.segmentLengthsM()[i];
             node.eb = new Link(id++, first ? Link.Kind.ARTERIAL_ENTRY : Link.Kind.ARTERIAL_INTERNAL,
-                    Direction.EB, i, ebLength, spec.travelSeconds(ebLength), is.mainLanes());
+                    Direction.EB, i, ebLength, spec.travelSeconds(ebLength), ebLanes);
             node.wb = new Link(id++, last ? Link.Kind.ARTERIAL_ENTRY : Link.Kind.ARTERIAL_INTERNAL,
-                    Direction.WB, i, wbLength, spec.travelSeconds(wbLength), is.mainLanes());
+                    Direction.WB, i, wbLength, spec.travelSeconds(wbLength), wbLanes);
             node.nb = new Link(id++, Link.Kind.CROSS_ENTRY, Direction.NB, i, spec.crossLengthM(),
                     spec.travelSeconds(spec.crossLengthM()), is.crossLanes());
             node.sb = new Link(id++, Link.Kind.CROSS_ENTRY, Direction.SB, i, spec.crossLengthM(),
                     spec.travelSeconds(spec.crossLengthM()), is.crossLanes());
+            if (node.design != null) {
+                for (Direction d : APPROACH_ORDER) {
+                    node.approach(d).groupQueue = new double[3];
+                    node.approach(d).groupCapacity = new double[3];
+                }
+            }
             nodes[i] = node;
             links.add(node.eb);
             links.add(node.wb);
@@ -137,6 +162,9 @@ public final class FlowSimulation {
     // ------------------------------------------------------------------ stepping
 
     public void tick() {
+        if (drawing) {
+            throw new IllegalStateException("a drawing copy carries no traffic and cannot be run");
+        }
         final long t = tick;
         final double hour = clock.hourOfDay(t);
 
@@ -174,7 +202,9 @@ public final class FlowSimulation {
     private void computeCapacities(long t) {
         double sat = cfg.saturationFlowVpsPerLane();
         for (Node node : nodes) {
-            if (node.control == Control.SIGNAL) {
+            if (node.design != null) {
+                designedCapacities(node, t);
+            } else if (node.control == Control.SIGNAL) {
                 int i = node.eb.intersection();
                 SignalTiming.Phase phase = phaseAt(i, t);
                 double main = phase.mainDischarges() ? sat * node.capacityFactor : 0;
@@ -202,6 +232,130 @@ public final class FlowSimulation {
                 }
             }
         }
+    }
+
+    private static final int L = Turn.LEFT.ordinal();
+    private static final int T = Turn.THROUGH.ordinal();
+    private static final int R = Turn.RIGHT.ordinal();
+
+    private int masks(Node node, long t) {
+        if (node.masksTick != t) {
+            node.masks = StageTiming.masks(node.design, node.plan, cfg, t);
+            node.masksTick = t;
+        }
+        return node.masks;
+    }
+
+    /**
+     * What each lane group of a rebuilt intersection may discharge this tick. The through lanes
+     * run on their group's green. A left-turn bay runs at a turn lane's rate on a protected green
+     * and at a fraction of it when left-turners must give way; without a bay, left-turners giving
+     * way hold up the lane they share. A slip lane runs all the time; a right-turn bay runs with
+     * its signal. A bay shorter than the queue beside it is partly cut off from its traffic, and
+     * a left-turn bay that overflows blocks the lane beside it.
+     */
+    private void designedCapacities(Node node, long t) {
+        int before = StageTiming.masks(node.design, node.plan, cfg, t - 1);
+        int m = masks(node, t);
+        double sat = cfg.saturationFlowVpsPerLane() * node.capacityFactor;
+        double jam = cfg.jamSpacingMeters();
+        for (Direction d : APPROACH_ORDER) {
+            Link l = node.approach(d);
+            ApproachDesign a = node.design.approach(d);
+            double[] q = l.groupQueue;
+            Indication through = StageTiming.indication(node.design, m, d, Turn.THROUGH);
+            Indication left = StageTiming.indication(node.design, m, d, Turn.LEFT);
+            Indication right = StageTiming.indication(node.design, m, d, Turn.RIGHT);
+            // Through traffic crosses into as many lanes as the road beyond has: where that road
+            // is narrower the lanes merge inside the intersection, and one lane's worth gets through.
+            double capT = through.green() ? sat * Math.min(a.lanes(), lanesBeyond(node, d)) : 0;
+            double throughQueueM = q[T] * jam / a.lanes();
+            // A left turn on a plain green needs a gap in the traffic coming the other way. There
+            // is none while that traffic's queue is still discharging: turners only get through
+            // as the light changes.
+            Direction facing = IntersectionDesign.opposite(d);
+            boolean oncomingQueue = StageTiming.indication(node.design, m, facing, Turn.THROUGH) != Indication.RED
+                    && node.approach(facing).groupQueue[T] > cfg.gapQueueVehicles();
+            double permitted = oncomingQueue ? sat * cfg.sneakLeftFactor() : sat / cfg.permittedLeftEquivalent();
+            double capL = 0;
+            if (a.leftBay()) {
+                if (left == Indication.GREEN_PROTECTED) {
+                    capL = sat * cfg.turnLaneFactor();
+                } else if (left == Indication.GREEN_PERMITTED) {
+                    capL = oncomingQueue ? 0 : permitted;
+                } else if (left == Indication.YELLOW
+                        && StageTiming.indication(node.design, before, d, Turn.LEFT) == Indication.GREEN_PERMITTED) {
+                    capL = cfg.sneakersPerCycle();   // the ones waiting in the intersection clear it on the yellow
+                }
+                capL *= bayAccess(a.leftBayM(), throughQueueM);
+                // Left-turners who do not fit in the bay stand in the lane beside it: the further
+                // they spill, the more of that lane's green they waste.
+                double spill = Math.min(1.0, Math.max(0, q[L] * jam - a.leftBayM()) / a.leftBayM());
+                capT *= 1.0 - spill * (1.0 - Math.max(a.lanes() - 1, 0.5) / a.lanes());
+            } else if (left == Indication.GREEN_PERMITTED) {
+                // No bay: left-turners wait in the inside lane, each holding it for as long as
+                // sat / permitted through cars would take. The other lanes run free, but traffic
+                // is first come first served: once the inside lane is all turners, the approach
+                // moves only as fast as they do.
+                double pl = leftInThroughLanes(node, d);
+                double each = sat / permitted;
+                double lanesWorth = a.lanes() / (1.0 + pl * (each - 1.0));
+                if (pl > 0) {
+                    lanesWorth = Math.min(lanesWorth, 1.0 / (pl * each));
+                }
+                capT = sat * lanesWorth;
+            }
+            double capR = 0;
+            if (!a.rightLane()) {
+                // Right-turners share the kerb lane and slow it down as they turn.
+                capT /= 1.0 + rightShare(node, d) * (cfg.sharedRightEquivalent() - 1.0) / a.lanes();
+            }
+            if (a.rightLane()) {
+                if (a.slip()) {
+                    capR = cfg.slipCapacityVph() / 3600.0 * node.capacityFactor;
+                } else if (right.green()) {
+                    capR = sat * cfg.turnLaneFactor();
+                }
+                capR *= bayAccess(a.rightBay() ? a.rightBayM() : cfg.slipAccessMeters(), throughQueueM);
+            }
+            l.groupCapacity[L] = capL;
+            l.groupCapacity[T] = capT;
+            l.groupCapacity[R] = capR;
+            l.capacityThisTick = capL + capT + capR;
+        }
+    }
+
+    /** Through lanes of the road an approach's through traffic drives into; no limit where it leaves the map. */
+    private int lanesBeyond(Node node, Direction d) {
+        int i = node.eb.intersection();
+        if (d == Direction.EB && i + 1 < n) {
+            return nodes[i + 1].eb.lanes();
+        }
+        if (d == Direction.WB && i > 0) {
+            return nodes[i - 1].wb.lanes();
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * How much of its green a turn bay can use when the queue in the lanes beside it is longer
+     * than the bay: turners caught in that queue reach the bay only as it moves up. Never less
+     * than {@link #MIN_BAY_ACCESS}: each cycle the through queue advances and refills the bay.
+     */
+    private static double bayAccess(double bayM, double throughQueueM) {
+        return throughQueueM <= bayM ? 1.0 : Math.max(MIN_BAY_ACCESS, bayM / throughQueueM);
+    }
+
+    private static final double MIN_BAY_ACCESS = 0.5;
+
+    /** Share of the traffic in an approach's through lanes that turns left from them (no left-turn bay). */
+    private double leftInThroughLanes(Node node, Direction d) {
+        ApproachDesign a = node.design.approach(d);
+        if (a.leftBay()) {
+            return 0;
+        }
+        double inLanes = 1.0 - (a.rightLane() ? rightShare(node, d) : 0);
+        return inLanes <= 0 ? 0 : leftShare(node, d) / inLanes;
     }
 
     private double roundaboutCapacityVph(int lanes, double conflictVph) {
@@ -259,6 +413,10 @@ public final class FlowSimulation {
                 if (a <= 0) {
                     continue;
                 }
+                if (node.design != null) {
+                    designedArrival(node, d, l, a);
+                    continue;
+                }
                 double stay = a;
                 if (d.isArterial() && jughandles(node)) {
                     // Jughandle: left-turners peel off before the stop line and wait with the side street.
@@ -277,6 +435,121 @@ public final class FlowSimulation {
         }
     }
 
+    /** Arrivals at a rebuilt intersection join the queue of their lane group. */
+    private void designedArrival(Node node, Direction d, Link l, double a) {
+        double[] part = split(node, d, a);
+        double pass = 0;
+        for (int g = 0; g < 3; g++) {
+            pass += Math.min(part[g], Math.max(0,
+                    l.groupCapacity[g] * (1.0 + cfg.waveQueueToleranceSeconds()) - l.groupQueue[g]));
+            l.groupQueue[g] += part[g];
+        }
+        l.queue += a;
+        stats.recordArrival(l.intersection(), a, pass, l.kind() == Link.Kind.ARTERIAL_INTERNAL);
+    }
+
+    /** Splits an approach's traffic among its lane groups, by the turns it makes and the bays it has. */
+    private double[] split(Node node, Direction d, double vehicles) {
+        ApproachDesign ad = node.design.approach(d);
+        double pl = leftShare(node, d);
+        double pr = rightShare(node, d);
+        double[] part = {vehicles * pl, vehicles * Math.max(0, 1 - pl - pr), vehicles * pr};
+        if (!ad.leftBay()) {
+            part[T] += part[L];
+            part[L] = 0;
+        }
+        if (!ad.rightLane()) {
+            part[T] += part[R];
+            part[R] = 0;
+        }
+        return part;
+    }
+
+    /** Lane groups of a rebuilt intersection discharge on their own signals, each to where its turn leads. */
+    private void dischargeDesigned(int i, Node node, long t, Link downEast, Link downWest, double alpha) {
+        for (Direction d : APPROACH_ORDER) {
+            Link l = node.approach(d);
+            ApproachDesign ad = node.design.approach(d);
+            double pl = leftShare(node, d);
+            double pr = rightShare(node, d);
+            double total = 0;
+            for (int g = 0; g < 3; g++) {
+                double out = Math.min(l.groupQueue[g], l.groupCapacity[g]);
+                if (out <= 0) {
+                    continue;
+                }
+                // What this lane group's traffic does: a bay holds one turn, the through lanes the rest.
+                double fl = g == L ? 1 : 0;
+                double ft = 0;
+                double fr = g == R ? 1 : 0;
+                if (g == T) {
+                    double wl = ad.leftBay() ? 0 : pl;
+                    double wr = ad.rightLane() ? 0 : pr;
+                    double wt = Math.max(0, 1 - pl - pr);
+                    double sum = wl + wt + wr;
+                    fl = sum <= 0 ? 0 : wl / sum;
+                    ft = sum <= 0 ? 1 : wt / sum;
+                    fr = sum <= 0 ? 0 : wr / sum;
+                }
+                double east = switch (d) {
+                    case EB -> ft;
+                    case NB -> fr;
+                    case SB -> fl;
+                    case WB -> 0;
+                };
+                double west = switch (d) {
+                    case WB -> ft;
+                    case NB -> fl;
+                    case SB -> fr;
+                    case EB -> 0;
+                };
+                if (downEast != null && east > 0) {
+                    out = Math.min(out, space[downEast.id()] / east);
+                }
+                if (downWest != null && west > 0) {
+                    out = Math.min(out, space[downWest.id()] / west);
+                }
+                if (out <= 0) {
+                    continue;
+                }
+                l.groupQueue[g] = Math.max(0, l.groupQueue[g] - out);
+                total += out;
+                double toEast = out * east;
+                double toWest = out * west;
+                if (downEast != null) {
+                    downEast.enter(t, toEast);
+                    space[downEast.id()] -= toEast;
+                } else {
+                    exitEast += toEast;
+                }
+                if (downWest != null) {
+                    downWest.enter(t, toWest);
+                    space[downWest.id()] -= toWest;
+                } else {
+                    exitWest += toWest;
+                }
+                exitNorth[i] += out * switch (d) {
+                    case NB -> ft;
+                    case EB -> fl;
+                    case WB -> fr;
+                    case SB -> 0;
+                };
+                exitSouth[i] += out * switch (d) {
+                    case SB -> ft;
+                    case EB -> fr;
+                    case WB -> fl;
+                    case NB -> 0;
+                };
+            }
+            if (total > 0) {
+                l.queue = l.groupQueue[L] + l.groupQueue[T] + l.groupQueue[R];
+                l.cumOut += total;
+                stats.recordServed(i, total);
+            }
+            l.smoothedOutRate += alpha * (total - l.smoothedOutRate);
+        }
+    }
+
     private void discharge(long t) {
         double jam = cfg.jamSpacingMeters();
         for (Link l : links) {
@@ -288,6 +561,10 @@ public final class FlowSimulation {
             Node node = nodes[i];
             Link downEast = i < n - 1 ? nodes[i + 1].eb : null;
             Link downWest = i > 0 ? nodes[i - 1].wb : null;
+            if (node.design != null) {
+                dischargeDesigned(i, node, t, downEast, downWest, alpha);
+                continue;
+            }
             for (Direction d : APPROACH_ORDER) {
                 Link l = node.approach(d);
                 double out = Math.min(l.queue, l.capacityThisTick);
@@ -441,14 +718,139 @@ public final class FlowSimulation {
     // ------------------------------------------------------------------ player-facing changes
 
     public void setPlan(int intersection, SignalPlan plan) {
-        if (!plan.isValid(cfg)) {
+        if (!planValid(intersection, plan)) {
             throw new IllegalArgumentException("signal plan outside configured limits: " + plan);
         }
-        nodes[intersection].plan = plan;
+        Node node = nodes[intersection];
+        node.plan = plan;
+        node.masksTick = -1;
+        node.throughRatio = null;
+    }
+
+    /** True if a plan is within the limits and leaves every stage of the signal here enough time. */
+    public boolean planValid(int intersection, SignalPlan plan) {
+        Node node = nodes[intersection];
+        return plan.isValid(cfg) && (node.design == null || StageTiming.valid(node.design, plan, cfg));
+    }
+
+    /** The layout and phasing of an intersection on a route the player can rebuild; null elsewhere. */
+    public IntersectionDesign design(int intersection) {
+        return nodes[intersection].design;
+    }
+
+    /** Why a design cannot be built at an intersection, in words for the player; empty if it can. */
+    public List<String> designProblems(int intersection, IntersectionDesign design) {
+        Node node = nodes[intersection];
+        if (node.design == null) {
+            return List.of("This intersection cannot be rebuilt.");
+        }
+        IntersectionDesign d = design.normalized();
+        List<String> out = new ArrayList<>(d.problems(spec.approachLengthsM(intersection), node.spec.crossLanes()));
+        if (out.isEmpty() && !StageTiming.valid(d, node.plan, cfg)) {
+            out.add("The cycle is too short for " + d.stages().size() + " stages: each needs "
+                    + (cfg.clearanceSeconds() + StageTiming.MIN_STAGE_GREEN) + " s. Lengthen the cycle first.");
+        }
+        return out;
+    }
+
+    /**
+     * Rebuilds an intersection to a new design. Traffic already queued there is shared out among
+     * the new lane groups by the turns it is making.
+     */
+    public void setDesign(int intersection, IntersectionDesign design) {
+        List<String> problems = designProblems(intersection, design);
+        if (!problems.isEmpty()) {
+            throw new IllegalArgumentException("design cannot be built: " + problems);
+        }
+        Node node = nodes[intersection];
+        node.design = design.normalized();
+        node.masksTick = -1;
+        node.throughRatio = null;
+        for (Direction d : APPROACH_ORDER) {
+            Link l = node.approach(d);
+            l.setLanes(node.design.approach(d).lanes());
+            double[] part = split(node, d, l.queue);
+            System.arraycopy(part, 0, l.groupQueue, 0, 3);
+        }
+    }
+
+    /**
+     * What the signal (or the roundabout's yield line) tells one movement now. On a fixed layout
+     * left turns are always permitted on the green; a rebuilt intersection can protect them.
+     */
+    public Indication indication(int intersection, Direction d, Turn turn) {
+        Node node = nodes[intersection];
+        if (node.control == Control.ROUNDABOUT) {
+            return Indication.GREEN_PERMITTED;
+        }
+        if (node.design != null) {
+            return StageTiming.indication(node.design, masks(node, tick), d, turn);
+        }
+        SignalTiming.Phase phase = phaseAt(intersection, tick);
+        SignalTiming.Aspect aspect = d.isArterial() ? SignalTiming.mainAspect(phase) : SignalTiming.crossAspect(phase);
+        if (aspect == SignalTiming.Aspect.RED) {
+            return Indication.RED;
+        }
+        if (aspect == SignalTiming.Aspect.YELLOW) {
+            return Indication.YELLOW;
+        }
+        return turn == Turn.LEFT && !(d.isArterial() && jughandles(node))
+                ? Indication.GREEN_PERMITTED : Indication.GREEN_PROTECTED;
+    }
+
+    /** Seconds each stage of a rebuilt intersection's signal lasts under its plan; empty elsewhere. */
+    public int[] stageSeconds(int intersection) {
+        Node node = nodes[intersection];
+        return node.design == null ? new int[0] : StageTiming.stageSeconds(node.plan, node.design.stages());
     }
 
     public void setControl(int intersection, Control control) {
         nodes[intersection].control = control;
+    }
+
+    /**
+     * An empty copy of the road as it stands, to draw a proposal from: the same layout, control
+     * and signal timing at the same moment of the signal cycles, with no traffic on it. It
+     * cannot be run, and nothing done to it reaches this simulation.
+     */
+    public FlowSimulation drawingCopy() {
+        FlowSimulation c = new FlowSimulation(cfg, spec, clock.hourOfDay(0), 0);
+        c.drawing = true;
+        c.tick = tick;
+        for (int i = 0; i < n; i++) {
+            Node from = nodes[i];
+            Node to = c.nodes[i];
+            to.control = from.control;
+            to.skewDeg = from.skewDeg;
+            to.plan = from.plan;
+            if (from.design != null) {
+                c.sketchDesign(i, from.design);
+            } else {
+                to.eb.setLanes(from.eb.lanes());
+                to.wb.setLanes(from.wb.lanes());
+            }
+        }
+        return c;
+    }
+
+    /**
+     * Puts a design into a {@linkplain #drawingCopy drawing copy} without asking whether its
+     * phasing works, so a half-finished draft can still be drawn.
+     */
+    public void sketchDesign(int intersection, IntersectionDesign design) {
+        if (!drawing) {
+            throw new IllegalStateException("only a drawing copy takes an unchecked design");
+        }
+        Node node = nodes[intersection];
+        if (node.design == null) {
+            throw new IllegalArgumentException("this intersection cannot be rebuilt");
+        }
+        node.design = design.normalized();
+        node.masksTick = -1;
+        node.throughRatio = null;
+        for (Direction d : APPROACH_ORDER) {
+            node.approach(d).setLanes(node.design.approach(d).lanes());
+        }
     }
 
     /** Scales discharge at an intersection, e.g. below 1 while a work zone is in place. */
@@ -468,6 +870,11 @@ public final class FlowSimulation {
     public void setMainLanes(int intersection, int lanes) {
         if (lanes < 1) {
             throw new IllegalArgumentException("lanes must be at least 1");
+        }
+        if (nodes[intersection].design != null) {
+            IntersectionDesign d = nodes[intersection].design;
+            setDesign(intersection, d.with(Direction.EB, d.eb().withLanes(lanes)).with(Direction.WB, d.wb().withLanes(lanes)));
+            return;
         }
         nodes[intersection].eb.setLanes(lanes);
         nodes[intersection].wb.setLanes(lanes);
@@ -537,6 +944,9 @@ public final class FlowSimulation {
         }
         if (stage == Scene.Stage.POLICE) {
             return SignalTiming.phaseAt(policePlan(), cfg, t);
+        }
+        if (nodes[intersection].design != null) {
+            return StageTiming.phase(nodes[intersection].design, nodes[intersection].plan, cfg, t);
         }
         return SignalTiming.phaseAt(nodes[intersection].plan, cfg, t);
     }
@@ -610,6 +1020,16 @@ public final class FlowSimulation {
         Link l = node.approach(d);
         if (node.control == Control.ROUNDABOUT) {
             return roundaboutCapacityVph(l.lanes(), cfg.roundaboutNominalConflictVph());
+        }
+        if (node.design != null) {
+            if (node.throughRatio == null) {
+                node.throughRatio = new double[4];
+                for (Direction a : APPROACH_ORDER) {
+                    node.throughRatio[a.ordinal()] = StageTiming.greenRatio(node.design, node.plan, cfg, a, Turn.THROUGH);
+                }
+            }
+            return l.lanes() * cfg.saturationFlowVphPerLane() * node.throughRatio[d.ordinal()]
+                    / (1.0 + leftInThroughLanes(node, d) * (cfg.permittedLeftEquivalent() - 1.0));
         }
         double ratio = d.isArterial()
                 ? SignalTiming.mainGreenRatio(node.plan, cfg) * sharedLeftFactor(node)

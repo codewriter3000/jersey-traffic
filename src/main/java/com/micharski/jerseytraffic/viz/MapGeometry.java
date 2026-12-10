@@ -3,6 +3,8 @@ package com.micharski.jerseytraffic.viz;
 import com.micharski.jerseytraffic.sim.CorridorSpec;
 import com.micharski.jerseytraffic.sim.Direction;
 import com.micharski.jerseytraffic.sim.FlowSimulation;
+import com.micharski.jerseytraffic.sim.IntersectionDesign;
+import com.micharski.jerseytraffic.sim.IntersectionDesign.ApproachDesign;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,17 @@ import java.util.List;
  * straight, and the stretch fades out within {@link #WARP_REACH} of the centre; everything beyond
  * moves along the route as a whole. Cars therefore drive, queue and give way on the square
  * layout, and only their drawn positions and headings are warped.
+ *
+ * <p><b>Realigned crossings.</b> When a skewed crossing is squared (a realignment, or a
+ * roundabout) the cross street is not moved bodily: its far ends stay on the old line, and each
+ * leg curves off that line to meet the route at a right angle. The warp does this by letting the
+ * lean grow with distance from the route ({@link #CURVE_START} to {@link #CURVE_END}) instead of
+ * applying it everywhere, and by stretching each part of the street by its own local angle.
+ *
+ * <p><b>Routes the player can rebuild.</b> A flush (painted) median one lane wide separates the
+ * two directions. A left-turn bay is cut into it, so it is lane -1 of its approach; a right-turn
+ * bay is one lane outside the kerb lane; a slip lane is a turning roadway of its own round the
+ * corner ({@link #slip}).
  */
 public final class MapGeometry {
 
@@ -45,6 +58,30 @@ public final class MapGeometry {
      * inside lanes are measured from its outer edges.
      */
     public static final double CENTRE_LINE = 1.5 * FT;
+    /** Painted median of a route the player can rebuild: 12 ft, the width of the left-turn bays cut into it. */
+    public static final double FLUSH_MEDIAN = LANE;
+    /** A turn bay opens over a 50 ft taper upstream of its storage. */
+    public static final double BAY_TAPER = 50 * FT;
+    /**
+     * Where a slip lane leaves its approach, measured back from the stop line (75 m): far enough
+     * back that the queue at the light does not shut right-turners out of it.
+     */
+    public static final double SLIP_DIVERGE = 75 * M;
+    /** The slip lane opens beside the kerb lane over this length (20 m). */
+    public static final double SLIP_TAPER = 20 * M;
+    /** Where the slip lane starts to turn, measured back from the stop line (30 m). */
+    public static final double SLIP_TURN = 30 * M;
+    /** Where a slip lane joins the road it turns into, measured from the edge of the intersection (30 m). */
+    public static final double SLIP_MERGE = 30 * M;
+    /** A slip lane: one 14 ft turning-roadway lane between curbs. */
+    public static final double SLIP_LANE = 14 * FT;
+    public static final double SLIP_WIDTH = SLIP_LANE + 4 * FT;
+    /**
+     * A realigned leg runs square to the route out to {@link #CURVE_START} from its centre line
+     * and is back on its old line by {@link #CURVE_END} (30 m and 220 m).
+     */
+    public static final double CURVE_START = 30 * M;
+    public static final double CURVE_END = 220 * M;
     /** Width of the Jersey barrier itself. */
     public static final double BARRIER = 2 * FT;
     /** Curb and gutter outside the outer lane of a cross street or ramp, 2 ft. */
@@ -212,20 +249,24 @@ public final class MapGeometry {
     private final double[] nodeX;
     /** Current skew of each crossing, degrees (0 = square). */
     private final double[] skewDeg;
-    /** tan(skew): how far the cross street leans per unit across the route. */
+    /** tan of the angle the cross street's far ends lean at: how far it leans per unit across the route. */
     private final double[] lean;
-    /** 1 / cos(skew) - 1: extra stretch along the route at the crossing. */
+    /** 1 / cos(skew) - 1: extra stretch along the route at a skewed crossing. */
     private final double[] stretch;
+    /** A crossing that has been squared: its legs curve from their old line to meet the route square. */
+    private final boolean[] curved;
+    /** True if any cross street leans, at the crossing or beyond it. */
     private boolean anySkew;
 
     public MapGeometry(CorridorSpec spec) {
         this.spec = spec;
         this.n = spec.size();
-        this.median = spec.divided() ? MEDIAN : CENTRE_LINE;
+        this.median = spec.flushMedian() ? FLUSH_MEDIAN : spec.divided() ? MEDIAN : CENTRE_LINE;
         this.nodeX = new double[n];
         this.skewDeg = new double[n];
         this.lean = new double[n];
         this.stretch = new double[n];
+        this.curved = new boolean[n];
         for (int i = 0; i < n; i++) {
             setSkew(i, spec.intersections().get(i).skewDeg());
         }
@@ -244,6 +285,11 @@ public final class MapGeometry {
 
     public CorridorSpec spec() {
         return spec;
+    }
+
+    /** True if the route has a painted median that turn bays are cut into (a route the player can rebuild). */
+    public boolean flush() {
+        return spec.flushMedian();
     }
 
     /** True if the state route has a median barrier. */
@@ -268,16 +314,92 @@ public final class MapGeometry {
 
     // ------------------------------------------------------------------ skew
 
-    /** Sets a crossing's skew, degrees. */
+    /**
+     * Sets a crossing's skew, degrees. Squaring a crossing that was built skewed (0 degrees
+     * where the corridor says otherwise) leaves the street's far ends where they were and curves
+     * each leg in to meet the route at a right angle.
+     */
     public void setSkew(int i, double degrees) {
         double d = Math.max(0, Math.min(50, degrees));
+        double built = spec.intersections().get(i).skewDeg();
         skewDeg[i] = d;
-        lean[i] = Math.tan(Math.toRadians(d));
-        stretch[i] = 1 / Math.cos(Math.toRadians(d)) - 1;
+        curved[i] = d == 0 && built > 0;
+        double ends = curved[i] ? built : d;
+        lean[i] = Math.tan(Math.toRadians(ends));
+        stretch[i] = 1 / Math.cos(Math.toRadians(ends)) - 1;
         anySkew = false;
-        for (double v : skewDeg) {
+        for (double v : lean) {
             anySkew |= v > 0;
         }
+    }
+
+    /** True if this crossing has been squared and its legs curve in from their old line. */
+    public boolean realigned(int i) {
+        return curved[i];
+    }
+
+    /** How far a realigned leg is back on its old line at a distance from the route's centre line: 0 to 1. */
+    private static double blend(double a) {
+        double t = (a - CURVE_START) / (CURVE_END - CURVE_START);
+        if (t <= 0) {
+            return 0;
+        }
+        if (t >= 1) {
+            return 1;
+        }
+        return t * t * t * (t * (6 * t - 15) + 10);
+    }
+
+    /** d(blend)/da. */
+    private static double blendSlope(double a) {
+        double t = (a - CURVE_START) / (CURVE_END - CURVE_START);
+        if (t <= 0 || t >= 1) {
+            return 0;
+        }
+        return 30 * t * t * (1 - t) * (1 - t) / (CURVE_END - CURVE_START);
+    }
+
+    /** d2(blend)/da2. */
+    private static double blendCurve(double a) {
+        double span = CURVE_END - CURVE_START;
+        double t = (a - CURVE_START) / span;
+        if (t <= 0 || t >= 1) {
+            return 0;
+        }
+        return 60 * t * (1 - t) * (1 - 2 * t) / (span * span);
+    }
+
+    /**
+     * How far across the route the street at crossing {@code i} has leaned by the time it is
+     * {@code y} from the centre line, per unit of lean: {@code y} itself on a skewed street,
+     * less near the route on a realigned one.
+     */
+    private double reach(int i, double y) {
+        return curved[i] ? y * blend(Math.abs(y)) : y;
+    }
+
+    /** d(reach)/dy: the street's local lean as a share of its full lean. */
+    private double reachSlope(int i, double y) {
+        double a = Math.abs(y);
+        return curved[i] ? blend(a) + a * blendSlope(a) : 1;
+    }
+
+    /** d2(reach)/dy2. */
+    private double reachCurve(int i, double y) {
+        if (!curved[i]) {
+            return 0;
+        }
+        double a = Math.abs(y);
+        return Math.signum(y) * (2 * blendSlope(a) + a * blendCurve(a));
+    }
+
+    /** Extra stretch along the route at {@code y}, so the street keeps its true width at its local lean. */
+    private double stretchAt(int i, double y) {
+        if (!curved[i]) {
+            return stretch[i];
+        }
+        double slope = lean[i] * reachSlope(i, y);
+        return Math.sqrt(1 + slope * slope) - 1;
     }
 
     /** Takes each crossing's skew from the simulation. Returns true if any changed. */
@@ -308,7 +430,7 @@ public final class MapGeometry {
         double lo = Math.min(x0, x1);
         double hi = Math.max(x0, x1);
         for (int i = 0; i < n; i++) {
-            if (skewDeg[i] > 0 && hi >= nodeX[i] - WARP_REACH && lo <= nodeX[i] + WARP_REACH) {
+            if (lean[i] > 0 && hi >= nodeX[i] - WARP_REACH && lo <= nodeX[i] + WARP_REACH) {
                 return true;
             }
         }
@@ -360,9 +482,9 @@ public final class MapGeometry {
         }
         double out = x;
         for (int i = 0; i < n; i++) {
-            if (skewDeg[i] > 0) {
+            if (lean[i] > 0) {
                 double u = x - nodeX[i];
-                out += stretch[i] * weightIntegral(u) - y * lean[i] * weight(u);
+                out += stretchAt(i, y) * weightIntegral(u) - reach(i, y) * lean[i] * weight(u);
             }
         }
         return out;
@@ -381,10 +503,15 @@ public final class MapGeometry {
         double dXdx = 1;
         double dXdy = 0;
         for (int i = 0; i < n; i++) {
-            if (skewDeg[i] > 0) {
+            if (lean[i] > 0) {
                 double u = x - nodeX[i];
-                dXdx += stretch[i] * weight(u) - y * lean[i] * weightSlope(u);
-                dXdy -= lean[i] * weight(u);
+                double st = stretchAt(i, y);
+                dXdx += st * weight(u) - reach(i, y) * lean[i] * weightSlope(u);
+                dXdy -= lean[i] * reachSlope(i, y) * weight(u);
+                if (curved[i]) {
+                    // The stretch itself changes along a curving leg.
+                    dXdy += lean[i] * lean[i] * reachSlope(i, y) * reachCurve(i, y) / (st + 1) * weightIntegral(u);
+                }
             }
         }
         return new double[] {dXdx * dx + dXdy * dy, dy};
@@ -524,6 +651,126 @@ public final class MapGeometry {
             default:
                 return new Pose(nodeX[node] - crossApproachOffset(lane, distance), -half - distance, 90);
         }
+    }
+
+    // ------------------------------------------------------------------ rebuilt intersections
+
+    /**
+     * Lanes per direction the intersection box is drawn for: the state route's eastbound lanes
+     * on a fixed layout; on a route the player can rebuild, the widest of the four state-route
+     * legs, a right-turn bay counted as a lane.
+     */
+    public static int boxLanes(FlowSimulation sim, int node) {
+        IntersectionDesign design = sim.design(node);
+        if (design == null) {
+            return sim.approach(node, Direction.EB).lanes();
+        }
+        int n = sim.size();
+        int lanes = Math.max(design.eb().lanes() + (design.eb().rightBay() ? 1 : 0),
+                design.wb().lanes() + (design.wb().rightBay() ? 1 : 0));
+        // The legs that leave the intersection are the approaches to its neighbours.
+        lanes = Math.max(lanes, sim.approach(Math.min(n - 1, node + 1), Direction.EB).lanes());
+        lanes = Math.max(lanes, sim.approach(Math.max(0, node - 1), Direction.WB).lanes());
+        return lanes;
+    }
+
+    /** The side of the intersection a right turn from an approach leaves by. */
+    public static ExitSide rightTurnExit(Direction from) {
+        return switch (from) {
+            case EB -> ExitSide.SOUTH;
+            case WB -> ExitSide.NORTH;
+            case NB -> ExitSide.EAST;
+            case SB -> ExitSide.WEST;
+        };
+    }
+
+    /**
+     * The drawing's lane a slip lane leaves from: the right-turn bay where it reaches back past
+     * the slip lane's nose, otherwise the kerb lane. (Cross streets draw their left-turn lane as
+     * lane 0, so their kerb lane is one higher.)
+     */
+    public static int slipFromLane(Direction d, ApproachDesign a) {
+        if (!d.isArterial()) {
+            return a.lanes();
+        }
+        return slipFromBay(d, a) ? a.lanes() : a.lanes() - 1;
+    }
+
+    /** The slip lane carries on from a right-turn bay that reaches back past its nose. */
+    public static boolean slipFromBay(Direction d, ApproachDesign a) {
+        return d.isArterial() && a.rightBayM() * M > SLIP_DIVERGE + 10 * M;
+    }
+
+    /** Lanes of the road a slip lane from this approach joins, at the point where it joins. */
+    public int slipTargetLanes(FlowSimulation sim, int node, Direction d) {
+        return switch (rightTurnExit(d)) {
+            case EAST -> sim.approach(Math.min(n - 1, node + 1), Direction.EB).lanes();
+            case WEST -> sim.approach(Math.max(0, node - 1), Direction.WB).lanes();
+            default -> Math.max(1, spec.intersections().get(node).crossLanes());
+        };
+    }
+
+    /** Where a slip lane from this approach ends: in the kerb lane of the road it joins, {@link #SLIP_MERGE} along. */
+    public Pose slipEnd(FlowSimulation sim, int node, Direction d) {
+        int lane = slipTargetLanes(sim, node, d) - 1;
+        int ml = boxLanes(sim, node);
+        return switch (rightTurnExit(d)) {
+            case EAST -> new Pose(nodeX[node] + boxHalfX(node) + SLIP_MERGE, mainLaneOffset(lane), 0);
+            case WEST -> new Pose(nodeX[node] - boxHalfX(node) - SLIP_MERGE, -mainLaneOffset(lane), 180);
+            case NORTH -> onExit(ExitSide.NORTH, node, lane, ml, SLIP_MERGE / crossLeg());
+            default -> onExit(ExitSide.SOUTH, node, lane, ml, SLIP_MERGE / crossLeg());
+        };
+    }
+
+    /**
+     * The slip lane for right turns from one approach: it opens beside the kerb lane
+     * {@link #SLIP_DIVERGE} before the stop line, runs alongside to {@link #SLIP_TURN}, swings
+     * round the corner behind an island, and joins the kerb lane of the road it turns into
+     * {@link #SLIP_MERGE} beyond the intersection. The turn is close to a circular arc, tangent
+     * to both lanes. Where a right-turn bay reaches back past the nose, the slip lane simply
+     * carries on from the bay.
+     */
+    public Ramp slip(FlowSimulation sim, int node, Direction d) {
+        ApproachDesign a = sim.design(node).approach(d);
+        int ml = boxLanes(sim, node);
+        int lane = slipFromLane(d, a);
+        boolean fromBay = slipFromBay(d, a);
+        List<double[]> pts = new ArrayList<>();
+        for (double back = SLIP_DIVERGE; back > SLIP_TURN + 0.5; back -= 3) {
+            Pose kerb = atDistance(node, d, lane, ml, back);
+            if (fromBay) {
+                pts.add(new double[] {kerb.x(), kerb.y()});
+                continue;
+            }
+            Pose beside = atDistance(node, d, lane + 1, ml, back);
+            double f = Math.min(1, (SLIP_DIVERGE - back) / SLIP_TAPER);
+            f = f * f * (3 - 2 * f);
+            pts.add(new double[] {kerb.x() + (beside.x() - kerb.x()) * f, kerb.y() + (beside.y() - kerb.y()) * f});
+        }
+        Pose from = atDistance(node, d, fromBay ? lane : lane + 1, ml, SLIP_TURN);
+        Pose to = slipEnd(sim, node, d);
+        double fx = Math.cos(Math.toRadians(from.headingDeg()));
+        double fy = Math.sin(Math.toRadians(from.headingDeg()));
+        double tx = Math.cos(Math.toRadians(to.headingDeg()));
+        double ty = Math.sin(Math.toRadians(to.headingDeg()));
+        // Distance along each lane to the point where the two lanes' lines meet.
+        double cross = fx * ty - fy * tx;
+        double legA = ((to.x() - from.x()) * ty - (to.y() - from.y()) * tx) / cross;
+        double legB = ((to.y() - from.y()) * fx - (to.x() - from.x()) * fy) / cross;
+        double k = 0.5523;                           // cubic handles for a quarter circle
+        double c1x = from.x() + fx * legA * k;
+        double c1y = from.y() + fy * legA * k;
+        double c2x = to.x() - tx * legB * k;
+        double c2y = to.y() - ty * legB * k;
+        int steps = 32;
+        for (int i = 0; i <= steps; i++) {
+            double t = i / (double) steps;
+            double u = 1 - t;
+            pts.add(new double[] {
+                    u * u * u * from.x() + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * to.x(),
+                    u * u * u * from.y() + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * to.y()});
+        }
+        return new Ramp(pts, pts.size());
     }
 
     /** Where traffic leaves the map. */
